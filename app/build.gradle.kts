@@ -213,7 +213,7 @@ dependencies {
 }
 
 val archive = tasks.register("archive") {
-    inputs.property("gitVersionTriple.third", gitVersionTriple.third)
+    inputs.property("gitVersionTriple.third", gitVersionTriple.third.name)
 
     val outputFile = archiveDir.map { it.file("archive.tar") }
     outputs.file(outputFile)
@@ -373,6 +373,7 @@ androidComponents.onVariants { variant ->
         }
 
         from(File(magiskDir, "boot_common.sh"))
+        from(File(magiskDir, "apk_sync.sh"))
         from(File(magiskDir, "post-fs-data.sh"))
         from(File(magiskDir, "service.sh"))
         from(File(magiskDir, "customize.sh"))

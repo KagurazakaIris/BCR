@@ -7,6 +7,10 @@
 
 source "${0%/*}/boot_common.sh" /data/local/tmp/bcr_service.log
 
+header Synchronize executable APK
+source "${mod_dir}/apk_sync.sh"
+sync_apk
+
 header Remove hard restrictions
 run_cli_apk com.chiller3.bcr.standalone.RemoveHardRestrictionsKt
 
