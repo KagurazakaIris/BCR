@@ -110,7 +110,8 @@ val gitVersionTriple = describeVersion(git)
 val gitVersionCode = getVersionCode(gitVersionTriple)
 val gitVersionName = getVersionName(git, gitVersionTriple)
 
-val projectUrl = "https://github.com/chenxiaolong/BCR"
+val projectUrl = "https://github.com/KagurazakaIris/BCR"
+val upstreamUrl = "https://github.com/chenxiaolong/BCR"
 val releaseMetadataBranch = "master"
 
 val extraDir = layout.buildDirectory.map { it.dir("extra") }
@@ -123,7 +124,7 @@ android {
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
-        applicationId = "com.chiller3.bcr"
+        applicationId = "io.github.kagurazakairis.bcr"
         minSdk = 28
         targetSdk = 37
         versionCode = gitVersionCode
@@ -267,14 +268,14 @@ androidComponents.onVariants { variant ->
         doLast {
             val props = LinkedHashMap<String, String>()
             props["id"] = variant.applicationId.get()
-            props["name"] = rootProject.name
+            props["name"] = "BCR (Iris)"
             props["version"] = "v${variantVersionName.get()}"
             props["versionCode"] = variantVersionCode.get().toString()
-            props["author"] = "chenxiaolong"
-            props["description"] = "Basic Call Recorder"
+            props["author"] = "KagurazakaIris (based on chenxiaolong/BCR)"
+            props["description"] = "Basic Call Recorder, independently maintained Iris fork"
 
             if (variant.name == "release") {
-                props["updateJson"] = "${projectUrl}/raw/${releaseMetadataBranch}/app/magisk/updates/${variant.name}/info.json"
+                props["updateJson"] = "${projectUrl}/releases/latest/download/update.json"
             }
 
             outputFile.get().asFile.writeText(
@@ -390,10 +391,7 @@ androidComponents.onVariants { variant ->
         inputs.property("variantVersionCode", variantVersionCode)
         inputs.property("variantVersionName", variantVersionName)
 
-        val magiskDir = File(projectDir, "magisk")
-        val updatesDir = File(magiskDir, "updates")
-        val variantUpdateDir = File(updatesDir, variant.name)
-        val jsonFile = File(variantUpdateDir, "info.json")
+        val jsonFile = variantDir.get().file("update.json").asFile
 
         outputs.file(jsonFile)
 
@@ -408,6 +406,7 @@ androidComponents.onVariants { variant ->
             root.put("zipUrl", "${projectUrl}/releases/download/${gitVersionTriple.first}/${rootProject.name}-${variantVersionName.get()}-release.zip")
             root.put("changelog", "${projectUrl}/raw/${gitVersionTriple.first}/app/magisk/updates/${variant.name}/changelog.txt")
 
+            jsonFile.parentFile.mkdirs()
             jsonFile.writer().use {
                 root.write(it, 4, 0)
             }
@@ -547,7 +546,9 @@ fun updateMagiskChangelog(gitRef: String) {
 
 tasks.register("changelogUpdateLinks") {
     doLast {
-        updateChangelogLinks(projectUrl)
+        // Existing numeric references belong to upstream, not this fork.
+        // Use explicit links for fork issues and pull requests.
+        updateChangelogLinks(upstreamUrl)
     }
 }
 

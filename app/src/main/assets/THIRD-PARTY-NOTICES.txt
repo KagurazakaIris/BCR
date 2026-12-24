@@ -1,0 +1,82 @@
+BCR (Iris) - third-party runtime notices
+
+BCR, including this independent fork's modifications, is GPL-3.0-only.
+Upstream: https://github.com/chenxiaolong/BCR
+Fork: https://github.com/KagurazakaIris/BCR
+Original Andrew Gunnerson and contributor notices remain in the source.
+The original upstream icon is retained.
+GPL text: licenses/GPL-3.0-only.txt (verbatim copy of root LICENSE).
+Third-party components retain their own licenses and notices.
+
+Kudzu 6.1.2 - BSD-3-Clause
+  io.github.copper-leaf:kudzu-core / kudzu-core-android
+  Copyright (c) 2021, Copper Leaf
+  All rights reserved.
+  Full original notice: licenses/kudzu-6.1.2-LICENSE.txt
+  Published 6.1.2 POM identifies https://github.com/copper-leaf/kudzu.git
+  as SCM and declares BSD-3-Clause:
+  https://repo.maven.apache.org/maven2/io/github/copper-leaf/kudzu-core/6.1.2/kudzu-core-6.1.2.pom
+  Upstream tag 6.1.2 resolves to commit
+  21fb25cd10b97666b50a637298f9cef585d8acdc.
+  Original license, copied verbatim:
+  https://raw.githubusercontent.com/copper-leaf/kudzu/21fb25cd10b97666b50a637298f9cef585d8acdc/LICENSE.md
+  Tag reference:
+  https://api.github.com/repos/copper-leaf/kudzu/git/ref/tags/6.1.2
+
+Apache-2.0 runtime components
+  Full license: licenses/Apache-2.0.txt
+  Original license: https://www.apache.org/licenses/LICENSE-2.0.txt
+
+  Direct dependency families (including resolved Android/JVM variants):
+  - androidx.activity: activity-compose 1.13.0
+  - androidx.compose.material3: material3 1.5.0-rc01
+  - androidx.compose.ui: ui-tooling-preview 1.12.1
+  - androidx.core: core-ktx 1.19.1
+  - androidx.documentfile: documentfile 1.1.0
+  - androidx.lifecycle: lifecycle-viewmodel-compose 2.11.0
+  - androidx.preference: preference / preference-ktx 1.2.1
+  - org.jetbrains.kotlinx: kotlinx-serialization-json 1.13.0
+  - com.googlecode.libphonenumber: libphonenumber 9.0.43
+  - com.google.android.material: material 1.14.0
+  - sh.calvin.reorderable: reorderable / reorderable-android 3.1.0
+
+  Additional resolved runtime dependency families:
+  - org.jetbrains.kotlin: kotlin-stdlib / kotlin-stdlib-common /
+    kotlin-parcelize-runtime 2.4.21; kotlin-stdlib-jdk7 / jdk8 1.9.0
+  - org.jetbrains.kotlinx: kotlinx-serialization-core / core-jvm /
+    json-jvm 1.13.0; kotlinx-coroutines-core / core-jvm / android 1.9.0;
+    atomicfu / atomicfu-jvm 0.23.2
+  - org.jetbrains: annotations 23.0.0
+  - org.jspecify: jspecify 1.0.0
+  - com.google.errorprone: error_prone_annotations 2.15.0
+  - com.google.guava: listenablefuture 1.0
+  - AndroidX Activity 1.13.0; annotation / annotation-jvm 1.10.0;
+    annotation-experimental 1.4.1; appcompat 1.7.0; arch.core 2.2.0;
+    autofill 1.0.0; cardview 1.0.0; collection 1.5.0; concurrent 1.1.0;
+    constraintlayout 2.2.1 / constraintlayout-core 1.1.1;
+    coordinatorlayout 1.1.0; core 1.19.1 / core-viewtree 1.0.0;
+    customview 1.2.0 / customview-poolingcontainer 1.0.0;
+    drawerlayout 1.1.1; dynamicanimation 1.1.0; emoji2 1.4.0;
+    fragment 1.5.4 / fragment-ktx 1.3.6; graphics-path / shapes 1.0.1;
+    interpolator 1.0.0; lifecycle 2.11.0; loader 1.0.0;
+    navigationevent 1.0.0; profileinstaller 1.4.0; recyclerview 1.2.1;
+    resourceinspection 1.0.1; savedstate 1.4.0; slidingpanelayout 1.2.0;
+    startup 1.1.1; tracing 1.2.0; transition 1.5.0;
+    vectordrawable 1.1.0; versionedparcelable 1.1.1;
+    viewpager / viewpager2 1.0.0; window 1.5.0
+  - AndroidX Compose animation, foundation, runtime, ui and
+    material-ripple 1.12.1; material3-ripple 1.5.0-rc01
+  - JetBrains Compose forwarding modules: animation, animation-core,
+    collection-internal, foundation, foundation-layout, ui, ui-geometry,
+    ui-graphics, ui-text, ui-unit, ui-util 1.7.0;
+    annotation-internal 1.8.0; runtime / runtime-saveable 1.9.2
+  - JetBrains AndroidX forwarding modules: lifecycle 2.9.5;
+    savedstate / savedstate-compose 1.3.5
+
+Inventory basis: resolved app releaseRuntimeClasspath and published POM
+license declarations, including parent POMs for libphonenumber 9.0.43
+and Guava listenablefuture 1.0. Forwarding modules are listed as dependency
+metadata, not as a claim that they each add separate executable code.
+BOMs, build tools, test dependencies and debug-only UI tooling are excluded.
+Existing AndroidX META-INF license files are not replaced by these notices.
+This inventory does not change any license or certify legal compliance.

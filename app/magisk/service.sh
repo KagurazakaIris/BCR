@@ -5,7 +5,7 @@
 # to alter the flags. This command blocks for an arbitrary amount of time
 # because it needs to wait until the primary user unlocks the device.
 
-source "${0%/*}/boot_common.sh" /data/local/tmp/bcr_service.log
+source "${0%/*}/boot_common.sh" service
 
 header Synchronize executable APK
 source "${mod_dir}/apk_sync.sh"

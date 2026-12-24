@@ -1,8 +1,19 @@
-# Basic Call Recorder
+# Basic Call Recorder — BCR (Iris)
 
 <img src="app/images/icon.svg" alt="app icon" width="72" />
 
 BCR is a simple Android call recording app for rooted devices or devices running custom firmware. Once enabled, it stays out of the way and automatically records incoming and outgoing calls in the background.
+
+This is [KagurazakaIris/BCR](https://github.com/KagurazakaIris/BCR), an independently maintained fork of [chenxiaolong/BCR](https://github.com/chenxiaolong/BCR) by Andrew Gunnerson and upstream contributors. The default app label is **BCR (Iris)**. Its application and module ID is `io.github.kagurazakairis.bcr`; the original source namespace and Java class names remain `com.chiller3.bcr`.
+
+The first fork release is **v4.0**, with a dedicated APK signing key. It is not an upstream update and is not endorsed by the upstream authors. See [migration](./docs/MIGRATING.md) before switching from upstream.
+
+**Fork modifications — 2026-12-24:** added boot-time APK synchronization for root-hiding compatibility, introduced the independent application/module ID, stable update channel and APK signing identity, and fixed build compatibility. Original Andrew Gunnerson/chenxiaolong and contributor copyright notices are retained. Validated on a rooted OnePlus CPH2447 running Android 17: module installation, boot-time APK synchronization, app launch, and an outgoing 10000 call recorded to Ogg/Opus with metadata. FFmpeg decoded the audio but reported a trailing-packet warning; incoming calls and human two-way audio were not verified.
+
+* [Downloads](https://github.com/KagurazakaIris/BCR/releases)
+* [Bug reports](https://github.com/KagurazakaIris/BCR/issues)
+* [Source (master)](https://github.com/KagurazakaIris/BCR/tree/master)
+* [Contributing](./CONTRIBUTING.md)
 
 <img src="app/images/light.png" alt="light mode screenshot" width="200" /> <img src="app/images/dark.png" alt="dark mode screenshot" width="200" />
 
@@ -36,28 +47,28 @@ As the name alludes, BCR intends to be a basic as possible. The project will hav
 
 ## Usage
 
-1. Download the latest version from the [releases page](https://github.com/chenxiaolong/BCR/releases). To verify the digital signature, see the [verifying digital signatures](#verifying-digital-signatures) section.
+1. Download the latest stable version from this fork's [releases page](https://github.com/KagurazakaIris/BCR/releases). Before installing, follow [verifying digital signatures](#verifying-digital-signatures).
 
 2. Install BCR as a system app.
 
     * **For devices rooted with Magisk/KernelSU**, simply flash the zip as a Magisk/KernelSU module from within the respective application.
         * **If you use KernelSU**, ensure that a metamodule is installed. Then, in KernelSU Manager, change BCR's app profile to "Custom" and disable the "Unmount modules" option. BCR's files must remain mounted or else the app will crash.
-        * After boot, the module installs its APK as a system-app update for the device owner (user 0), preserving app data. This works around root hiding that makes the system APK inaccessible. Matching data APKs are left alone; Android checks signatures and rejects downgrades. Failures are logged to `/data/local/tmp/bcr_service.log`. The update changes shared package code but does not install BCR for additional users.
+        * After boot, the module installs its APK as a system-app update for the device owner (user 0), preserving app data. This works around root hiding that makes the system APK inaccessible. Matching data APKs are left alone; Android checks signatures and rejects downgrades. Failures are logged to `/data/local/tmp/io.github.kagurazakairis.bcr_service.log`. The update changes shared package code but does not install BCR for additional users.
         * **The system module must still be mounted.** The data APK cannot replace missing system privileges and is not automatically removed when the module is uninstalled. Detected cellular calls postpone synchronization until another boot, but calls arriving during installation are not protected. After an installation timeout, check the installed APK before retrying. Recovery installs do not run synchronization; install the APK manually if root hiding makes the system APK inaccessible.
         * **For LineageOS (and LineageOS-based OS) users**, there is a rare OS bug where Android will sometimes fail to create BCR's app data directory, leading to a crash with a `Failed to prepare` log message. This can be fixed by manually creating BCR's app data directory via adb:
           ```bash
-          adb shell mkdir -p /sdcard/Android/data/com.chiller3.bcr/files
-          adb shell chmod -R 777 /sdcard/Android/data/com.chiller3.bcr
+          adb shell mkdir -p /sdcard/Android/data/io.github.kagurazakairis.bcr/files
+          adb shell chmod -R 777 /sdcard/Android/data/io.github.kagurazakairis.bcr
           ```
 
     * **For unrooted custom firmware**, flash the zip while booted into recovery.
         * **NOTE**: The `READ_CALL_LOG` permission is hard restricted in Android 10+, which prevents it from being granted, even via Android's settings. To remove this restriction, run via adb after rebooting back into Android:
           ```bash
           # If rooted, run inside of `su`:
-          CLASSPATH=/system/priv-app/com.chiller3.bcr/app-release.apk app_process / com.chiller3.bcr.standalone.RemoveHardRestrictionsKt
+          CLASSPATH=/system/priv-app/io.github.kagurazakairis.bcr/app-release.apk app_process / com.chiller3.bcr.standalone.RemoveHardRestrictionsKt
 
           # If unrooted, install BCR as both a user app and a system app:
-          pm install /system/priv-app/com.chiller3.bcr/app-release.apk
+          pm install /system/priv-app/io.github.kagurazakairis.bcr/app-release.apk
           ```
         * Manually extracting the files from the `system/` folder in the zip will also work as long as files have `644` permissions, directories have `755` permissions, and both have the `u:object_r:system_file:s0` SELinux label. This can be done by modifying the `system` image on a PC and then reflashing it. This method is required if `system` is formatted as erofs since erofs is always read-only.
 
@@ -69,7 +80,7 @@ As the name alludes, BCR intends to be a basic as possible. The project will hav
 
 4. Enable call recording and pick an output directory.
 
-    If no output directory is selected or if the output directory is no longer accessible, then recordings will be saved to `/sdcard/Android/data/com.chiller3.bcr/files`. Note that on Android 12+, `/sdcard/Android/data/` is only accessible via USB or DocumentsUI (AOSP's built in file manager). The output directory can be opened in the system file manager by long pressing the output directory setting.
+    If no output directory is selected or if the output directory is no longer accessible, then recordings will be saved to `/sdcard/Android/data/io.github.kagurazakairis.bcr/files`. Note that on Android 12+, `/sdcard/Android/data/` is only accessible via USB or DocumentsUI (AOSP's built in file manager). The output directory can be opened in the system file manager by long pressing the output directory setting.
 
     When enabling call recording the first time, BCR will prompt for microphone, notification (Android 13+), call log, contacts, and phone permissions. Only microphone and notification permissions are required for basic call recording functionality. If additional permissions are granted, more information is added to the output filename. For example, the contacts permission will allow the contact name to be added to the filename.
 
@@ -345,29 +356,58 @@ With these two permissions, BCR can reliably detect phone calls and record from 
 
 ## Verifying digital signatures
 
-Both the zip file and the APK contained within are digitally signed. **NOTE**: The zip file signing mechanism switched from GPG to SSH as of version 1.31. To verify signatures for old versions, see version 1.30's [`README.md`](https://github.com/chenxiaolong/BCR/blob/v1.30/README.md#verifying-digital-signatures).
+Fork releases use a dedicated APK signing key, `SHA256SUMS`, and GitHub artifact provenance attestations. Upstream's APK certificate and SSH ZIP signature instructions do **not** authenticate this fork. For historical upstream releases, use their corresponding documentation, including version 1.30's [`README.md`](https://github.com/chenxiaolong/BCR/blob/v1.30/README.md#verifying-digital-signatures).
 
-### Verifying zip file signature
+### Verifying release files and provenance
 
-To verify the digital signatures of the downloads, follow [the steps here](https://github.com/chenxiaolong/chenxiaolong/blob/master/VERIFY_SSH_SIGNATURES.md).
+Download the APK, module ZIP, source bundle, metadata, `LICENSE.txt`, third-party notices and license texts, public certificate files, and `SHA256SUMS` from the same stable release. In that directory, check the file hashes:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+Checksums alone do not establish who built a file. Verify each downloaded payload with [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify), substituting its actual filename and release tag:
+
+```bash
+gh attestation verify ./BCR-4.0-release.zip \
+    --repo KagurazakaIris/BCR \
+    --signer-workflow KagurazakaIris/BCR/.github/workflows/release.yml \
+    --source-ref refs/tags/v4.0
+```
+
+Repeat for the APK, source bundle, metadata, `LICENSE.txt`, third-party notices and license texts, and public certificate files. Require successful verification for the expected repository, workflow, and tag; missing attestations are not a successful verification.
 
 ### Verifying apk signature
 
 First, extract the apk from the zip and then run:
 
 ```
-apksigner verify --print-certs system/priv-app/com.chiller3.bcr/app-release.apk
+apksigner verify --print-certs system/priv-app/io.github.kagurazakairis.bcr/app-release.apk
 ```
 
-Then, check that the SHA-256 digest of the APK signing certificate is:
+Compare the reported APK signer certificate SHA-256 digest with [`signing/release-certificate.sha256`](./signing/release-certificate.sha256). The public X.509 certificate is [`signing/release-certificate.pem`](./signing/release-certificate.pem). Use the certificate files from the signed release tag, not an unrelated build. The separately published APK must match the APK inside the module ZIP.
 
-```
-d16f9b375df668c58ef4bb855eae959713d6d02e45f7f2c05ce2c27ae944f4f9
-```
+The maintainer's public GPG key is [`.github/keys/maintainer.asc`](./.github/keys/maintainer.asc), fingerprint `9745A3E3BCBA2A4972ECD3868D44609B4EAABB77`. It signs commits and release tags only; it is **not** the APK signing key or a detached ZIP signature. See [releasing](./docs/RELEASING.md) for the signing model.
 
 ## Building from source
 
-BCR can be built like most other Android apps using Android Studio or the gradle command line.
+BCR can be built using Android Studio or the Gradle command line. Use Java 21 and Android SDK 37 (Build Tools 37.0.0), with Git history and tags available.
+
+Obtain the source for v4.0 from its immutable release tag:
+
+```bash
+git clone --branch v4.0 https://github.com/KagurazakaIris/BCR.git BCR
+cd BCR
+```
+
+Alternatively, download and verify `BCR-4.0-source.bundle` from the same release, then clone it locally without accessing GitHub:
+
+```bash
+git clone --branch v4.0 ./BCR-4.0-source.bundle BCR
+cd BCR
+```
+
+The self-contained source bundle includes the complete Git history reachable from the release tag, the tag itself, and the Git metadata needed by the build; it has no prerequisite bundle. An ordinary source ZIP without Git metadata is not a substitute. Building still requires the SDK, JDK, and build dependencies. These steps reproduce source access, not a guarantee of byte-identical signed APKs; private signing keys are not distributed.
 
 To build the APK:
 
@@ -386,8 +426,8 @@ The output file is written to `app/build/distributions/debug/`. The APK will be 
 To create a release build with a specific signing key, set up the following environment variables:
 
 ```bash
-export RELEASE_KEYSTORE=/path/to/keystore.jks
-export RELEASE_KEY_ALIAS=alias_name
+export RELEASE_KEYSTORE=/path/to/release-keystore.p12
+export RELEASE_KEY_ALIAS=bcr-release
 
 read -r -s RELEASE_KEYSTORE_PASSPHRASE
 read -r -s RELEASE_KEY_PASSPHRASE
@@ -401,14 +441,14 @@ and then build the release zip:
 ./gradlew zipRelease
 ```
 
+Use a dedicated PKCS12 APK release key, never the maintainer's GPG private key. For official signed-tag builds, publication, and Actions secrets, see [releasing](./docs/RELEASING.md). Debug-key builds cannot update release-key builds.
+
 ## Contributing
 
-([AI policy](https://github.com/chenxiaolong/chenxiaolong/blob/master/AI_POLICY.md))
-
-Bug fix and translation pull requests are welcome and much appreciated!
-
-If you are interested in implementing a new feature and would like to see it included in BCR, please open an issue to discuss it first. I intend for BCR to be as simple and low-maintenance as possible, so I am not too inclined to add any new features, but I could be convinced otherwise.
+Bug fixes and translations are welcome. Discuss new features in this fork's [issue tracker](https://github.com/KagurazakaIris/BCR/issues) first. Read [CONTRIBUTING.md](./CONTRIBUTING.md) for testing, privacy, signing, and this fork's [AI transparency preference](./CONTRIBUTING.md#ai-transparency).
 
 ## License
 
-BCR is licensed under GPL-3.0-only. Please see [`LICENSE`](./LICENSE) for the full license text.
+BCR, including this fork's modifications, is licensed under **GPL-3.0-only**. You may redistribute and modify it under those terms; this fork adds no further restrictions. See [`LICENSE`](./LICENSE) for the full text, also supplied as `LICENSE.txt` with releases.
+
+Retain the original copyright and license notices. Third-party dependencies and assets retain their respective licenses and notices; GPL licensing does not itself grant trademark rights. Contribution preferences describe submissions to this repository, not additional conditions on your GPL rights.

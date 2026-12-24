@@ -1,13 +1,25 @@
 <!--
-    When adding new changelog entries, use [Issue #0] to link to issues and
-    [PR #0 @user] to link to pull requests. Then run:
-
-        ./gradlew changelogUpdateLinks
-
-    to update the actual links at the bottom of the file.
+    Fork entries use explicit KagurazakaIris/BCR issue and pull request URLs.
+    The historical reference links below belong to chenxiaolong/BCR.
+    Do not regenerate them against the fork or rewrite their attribution.
 -->
 
 ### Unreleased
+
+### Version 4.0 — BCR (Iris) — 2026-12-24
+
+* Add boot-time APK synchronization for root-hiding compatibility, preserving existing app data.
+* Establish the independent KagurazakaIris/BCR fork with application and module ID `io.github.kagurazakairis.bcr` and default label BCR (Iris).
+* Retain the upstream `com.chiller3.bcr` source namespace and standalone class names.
+* Use a dedicated APK release signing identity, signed release tags, checksums, and GitHub Actions artifact provenance as release requirements.
+* Publish validated stable module updates through per-release metadata rather than mutable metadata on `master`.
+* Document manual migration, fork contribution policy, and transparently disclosed AI-assisted contributions.
+* Fix build compatibility and provide self-contained release source bundles with complete reachable Git history and the signed tag.
+* Retain GPL-3.0-only licensing, Andrew Gunnerson/chenxiaolong attribution, and applicable third-party notices without adding license restrictions.
+
+* Validate the fork debug module on a rooted OnePlus CPH2447 (Android 17): boot synchronization, app launch, outgoing 10000 call capture and metadata. FFmpeg decoded the Ogg/Opus audio but reported a trailing-packet warning; incoming calls and human two-way audio remain untested.
+
+### Upstream unreleased changes
 
 * Add European Portuguese translations ([PR #979 @VictorGabriel7Dev])
 

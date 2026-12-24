@@ -10,3 +10,8 @@ __pycache__/
 .externalNativeBuild
 .cxx
 local.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+/dist/
