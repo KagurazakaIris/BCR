@@ -373,6 +373,7 @@ androidComponents.onVariants { variant ->
         }
 
         from(File(magiskDir, "boot_common.sh"))
+        from(File(magiskDir, "apk_sync.sh"))
         from(File(magiskDir, "post-fs-data.sh"))
         from(File(magiskDir, "service.sh"))
         from(File(magiskDir, "customize.sh"))
