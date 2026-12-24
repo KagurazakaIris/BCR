@@ -1,9 +1,7 @@
 # SPDX-FileCopyrightText: 2023 Andrew Gunnerson
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# source "${0%/*}/boot_common.sh" <log file>
-
-exec >"${1}" 2>&1
+# source "${0%/*}/boot_common.sh" <stage>
 
 mod_dir=${0%/*}
 
@@ -27,6 +25,8 @@ run_cli_apk() {
 app_id=$(module_prop id)
 app_version=$(module_prop version)
 cli_apk=$(echo "${mod_dir}"/system/priv-app/"${app_id}"/app-*.apk)
+
+exec >"/data/local/tmp/${app_id}_${1}.log" 2>&1
 
 header Environment
 echo "Timestamp: $(date)"

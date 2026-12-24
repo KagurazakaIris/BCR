@@ -16,3 +16,8 @@ comparisons are simulated. Commands are recorded to check install arguments,
 timeouts, boot bounds, and the absence of destructive fallbacks.
 Package and telephony dumpsys responses and exit statuses are simulated separately,
 including active/unknown calls, failed pre/post verification, and install warnings.
+
+`test_release_verification.py` checks release identity, signing-tool output,
+update metadata, and required license payloads using synthetic artifacts.
+`test_release_state.py` mocks Git and GitHub responses to check tag identity and
+stable-version ordering. Neither test contacts GitHub or uses private signing keys.
