@@ -213,7 +213,7 @@ dependencies {
 }
 
 val archive = tasks.register("archive") {
-    inputs.property("gitVersionTriple.third", gitVersionTriple.third)
+    inputs.property("gitVersionTriple.third", gitVersionTriple.third.name)
 
     val outputFile = archiveDir.map { it.file("archive.tar") }
     outputs.file(outputFile)
