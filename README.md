@@ -6,7 +6,7 @@ BCR is a simple Android call recording app for rooted devices or devices running
 
 This is [KagurazakaIris/BCR](https://github.com/KagurazakaIris/BCR), an independently maintained fork of [chenxiaolong/BCR](https://github.com/chenxiaolong/BCR) by Andrew Gunnerson and upstream contributors. The default app label is **BCR (Iris)**. Its application and module ID is `io.github.kagurazakairis.bcr`; the original source namespace and Java class names remain `com.chiller3.bcr`.
 
-The first fork release is **v4.0**, with a dedicated APK signing key. It is not an upstream update and is not endorsed by the upstream authors. See [migration](./docs/MIGRATING.md) before switching from upstream.
+The first published fork release is **v4.1**, with a dedicated APK signing key. It is not an upstream update and is not endorsed by the upstream authors. See [migration](./docs/MIGRATING.md) before switching from upstream.
 
 **Fork modifications — 2026-12-24:** added boot-time APK synchronization for root-hiding compatibility, introduced the independent application/module ID, stable update channel and APK signing identity, and fixed build compatibility. Original Andrew Gunnerson/chenxiaolong and contributor copyright notices are retained. Validated on a rooted OnePlus CPH2447 running Android 17: module installation, boot-time APK synchronization, app launch, and an outgoing 10000 call recorded to Ogg/Opus with metadata. FFmpeg decoded the audio but reported a trailing-packet warning; incoming calls and human two-way audio were not verified.
 
@@ -369,10 +369,10 @@ sha256sum -c SHA256SUMS
 Checksums alone do not establish who built a file. Verify each downloaded payload with [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify), substituting its actual filename and release tag:
 
 ```bash
-gh attestation verify ./BCR-4.0-release.zip \
+gh attestation verify ./BCR-4.1-release.zip \
     --repo KagurazakaIris/BCR \
     --signer-workflow KagurazakaIris/BCR/.github/workflows/release.yml \
-    --source-ref refs/tags/v4.0
+    --source-ref refs/tags/v4.1
 ```
 
 Repeat for the APK, source bundle, metadata, `LICENSE.txt`, third-party notices and license texts, and public certificate files. Require successful verification for the expected repository, workflow, and tag; missing attestations are not a successful verification.
@@ -393,17 +393,17 @@ The maintainer's public GPG key is [`.github/keys/maintainer.asc`](./.github/key
 
 BCR can be built using Android Studio or the Gradle command line. Use Java 21 and Android SDK 37 (Build Tools 37.0.0), with Git history and tags available.
 
-Obtain the source for v4.0 from its immutable release tag:
+Obtain the source for v4.1 from its immutable release tag:
 
 ```bash
-git clone --branch v4.0 https://github.com/KagurazakaIris/BCR.git BCR
+git clone --branch v4.1 https://github.com/KagurazakaIris/BCR.git BCR
 cd BCR
 ```
 
-Alternatively, download and verify `BCR-4.0-source.bundle` from the same release, then clone it locally without accessing GitHub:
+Alternatively, download and verify `BCR-4.1-source.bundle` from the same release, then clone it locally without accessing GitHub:
 
 ```bash
-git clone --branch v4.0 ./BCR-4.0-source.bundle BCR
+git clone --branch v4.1 ./BCR-4.1-source.bundle BCR
 cd BCR
 ```
 
