@@ -1,6 +1,6 @@
 # Releasing BCR (Iris)
 
-Repository: [KagurazakaIris/BCR](https://github.com/KagurazakaIris/BCR), branch `master`. The first independent release is **v4.0**, not a continuation under upstream's signing identity.
+Repository: [KagurazakaIris/BCR](https://github.com/KagurazakaIris/BCR), branch `master`. The first published independent release is **v4.1**, not a continuation under upstream's signing identity. The immutable v4.0 tag has no release because its workflow failed setup before building.
 
 ## Signing identities
 
@@ -29,8 +29,8 @@ Configure these Actions secrets through GitHub's secure settings, never in track
    ```
 
 3. Validate installation and recording on a supported test device with consent. Check root-module mounting and reboot behavior when affected. Never enable another recorder simultaneously; do not silently change another app or clear its data. Document actual results rather than treating upstream-ID tests as validation. The fork debug module was checked on a rooted OnePlus CPH2447 (Android 17) for boot synchronization, launch, and outgoing 10000 call capture; FFmpeg reported a trailing-packet warning on the Ogg/Opus recording, and incoming calls and human two-way audio remain untested.
-4. Run `./gradlew preRelease` and review its changes before committing the release freeze. Freeze the version header and dated modifications in `CHANGELOG.md`, release notes, and `changelog.txt` so all release links reference the intended immutable tag (`v4.0` initially), not `master`. Preserve historical upstream links.
-5. Create a GPG-signed annotated tag on the reviewed release commit on `master`, using exactly `v<major>.<minor>`. For the first release this is `v4.0`; at that exact tag, `versionName` must be `4.0` and `versionCode` must be `262144`. Verify the tag locally with the expected maintainer key before pushing it. Do not use a three-component tag or tag an unreviewed branch.
+4. Run `./gradlew preRelease` and review its changes before committing the release freeze. Freeze the version header and dated modifications in `CHANGELOG.md`, release notes, and `changelog.txt` so all release links reference the intended immutable tag (`v4.1` initially), not `master`. Preserve historical upstream links.
+5. Create a GPG-signed annotated tag on the reviewed release commit on `master`, using exactly `v<major>.<minor>`. For the first published release this is `v4.1`; at that exact tag, `versionName` must be `4.1` and `versionCode` must be `262400`. Verify the tag locally with the expected maintainer key before pushing it. Do not use a three-component tag or tag an unreviewed branch.
 
 ## Build, validate, publish
 
@@ -42,7 +42,7 @@ Before publishing it must:
 2. Check out that exact tag with history available, run the tests and checks, and build the release APK and module ZIP with the dedicated release key.
 3. Verify the APK signature and public certificate fingerprint, application/module ID `io.github.kagurazakairis.bcr`, version, ZIP contents, and that the ZIP contains the same APK as the standalone asset.
 4. Generate release-local `update.json` linking to the tagged changelog. The update metadata must identify this tag's version/code and immutable release ZIP URL, not an upstream asset or a development build.
-5. Prepare `BCR-4.0-source.bundle` (use the corresponding version for later releases) containing the signed tag and all Git history reachable from it, with no prerequisites. Verify it can be cloned independently and that its tag resolves to the release commit. Include the complete tracked source and build scripts; never include the private APK keystore, local signing paths, passwords, or GPG private key.
+5. Prepare `BCR-<version>-source.bundle` (for v4.1, `BCR-4.1-source.bundle`) containing the signed tag and all Git history reachable from it, with no prerequisites. Verify it can be cloned independently and that its tag resolves to the release commit. Include the complete tracked source and build scripts; never include the private APK keystore, local signing paths, passwords, or GPG private key.
 6. Include `LICENSE.txt` and the public APK certificate and fingerprint as release assets. Generate `SHA256SUMS` covering the APK, module ZIP, source bundle, metadata, license, and public certificate files, and create GitHub artifact provenance attestations covering those payloads. Validate hashes and provenance for the files to be published.
 7. Publish all payloads, checksums, and provenance bundle together only after every gate succeeds. A failed check must not expose a new stable update.
 

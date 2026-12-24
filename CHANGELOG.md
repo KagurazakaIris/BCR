@@ -6,8 +6,9 @@
 
 ### Unreleased
 
-### Version 4.0 — BCR (Iris) — 2026-12-24
+### Version 4.1 — BCR (Iris) — 2026-12-24
 
+* Use the preinstalled Android 37 SDK on the hosted release runner. The unreleased v4.0 tag remains immutable after its workflow setup failed before building; v4.1 is the first published fork release.
 * Add boot-time APK synchronization for root-hiding compatibility, preserving existing app data.
 * Establish the independent KagurazakaIris/BCR fork with application and module ID `io.github.kagurazakairis.bcr` and default label BCR (Iris).
 * Retain the upstream `com.chiller3.bcr` source namespace and standalone class names.
