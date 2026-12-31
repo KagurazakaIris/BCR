@@ -44,6 +44,28 @@
     <string name="pref_show_launcher_icon_name">显示图标</string>
     <string name="pref_show_launcher_icon_desc">隐藏图标时，请在拨号盘输入 <b>*#*#227#*#*</b> 以打开此应用</string>
 
+
+    <!-- Transcription preferences -->
+    <string name="pref_header_transcription">转录</string>
+    <string name="pref_transcription_name">离线转录</string>
+    <string name="pref_transcription_unsupported">此设备不支持该功能。</string>
+    <string name="pref_transcription_desc_ready">Qwen3-ASR-0.6B 已就绪，可在设备端转录。</string>
+    <string name="pref_transcription_desc_download">下载 Qwen3-ASR-0.6B（%1$s）以在设备端转录录音。</string>
+    <string name="pref_transcription_downloading">正在下载 Qwen3-ASR-0.6B…</string>
+    <string name="pref_transcription_downloading_progress">正在下载 Qwen3-ASR-0.6B… %1$d%%</string>
+    <string name="pref_transcription_failed">模型下载失败。</string>
+    <string name="pref_transcription_retry_name">重试下载</string>
+    <string name="pref_transcription_retry_desc">重新下载 Qwen3-ASR-0.6B。</string>
+
+    <!-- Transcription consent dialog -->
+    <string name="transcription_consent_title">下载离线转录模型？</string>
+    <string name="transcription_consent_message">通过不计流量的网络从 Hugging Face 下载 Qwen3-ASR-0.6B（%1$s）。下载后，新的通话录音会在本机转写。</string>
+    <string name="transcription_consent_confirm">下载</string>
+    <string name="transcription_model_page">Hugging Face 官方模型</string>
+    <string name="transcription_model_download_title">Qwen3-ASR-0.6B 模型</string>
+    <string name="transcription_saved">通话文稿已保存</string>
+    <string name="transcription_failed">无法转写通话录音</string>
+
     <!-- About "preference" -->
     <string name="pref_version_name">软件版本</string>
 
@@ -236,6 +258,8 @@
     <string name="alert_logcat_success">日志已成功保存至 %1$s</string>
     <string name="alert_logcat_failure">无法保存日志至 %1$s：%2$s</string>
     <string name="alert_contact_group_query_failure">查询联系人分组失败：%1$s</string>
+
+    <string name="alert_transcription_download_failed">无法开始下载模型：%1$s</string>
 
     <!-- Notifications -->
     <string name="notification_channel_persistent_name">后台服务</string>

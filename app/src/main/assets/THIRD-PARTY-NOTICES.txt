@@ -8,6 +8,20 @@ The original upstream icon is retained.
 GPL text: licenses/GPL-3.0-only.txt (verbatim copy of root LICENSE).
 Third-party components retain their own licenses and notices.
 
+Qwen3-ASR C inference engine (antirez/qwen-asr) - MIT
+  Source: https://github.com/antirez/qwen-asr
+  Pinned commit: 924694251d9e0f18e5d86bbd06aa3ab5f870002d
+  Vendored CPU engine files are under app/src/main/cpp/qwen_asr/ with the
+  upstream MIT license in licenses/qwen-asr-MIT.txt. The Android build adds
+  its own JNI bridge and local SGEMM implementation and does not include the
+  upstream CLI, tests, or GPU backends.
+
+Qwen3-ASR-0.6B model weights - Apache-2.0
+  Source: https://huggingface.co/Qwen/Qwen3-ASR-0.6B
+  Pinned revision: 5eb144179a02acc5e5ba31e748d22b0cf3e303b0
+  The model is downloaded at runtime by the user; it is not bundled in the
+  APK. Full Apache-2.0 text: licenses/Apache-2.0.txt
+
 Kudzu 6.1.2 - BSD-3-Clause
   io.github.copper-leaf:kudzu-core / kudzu-core-android
   Copyright (c) 2021, Copper Leaf

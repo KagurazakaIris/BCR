@@ -15,4 +15,6 @@ sealed interface SettingsAlert {
     data object BrowserNotFound : SettingsAlert
 
     data object DocumentsUINotFound : SettingsAlert
+
+    data class TranscriptionDownloadFailed(val error: String) : SettingsAlert
 }

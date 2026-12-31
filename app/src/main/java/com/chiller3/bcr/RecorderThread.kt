@@ -32,6 +32,7 @@ import com.chiller3.bcr.output.NoRetention
 import com.chiller3.bcr.output.OutputDirUtils
 import com.chiller3.bcr.output.OutputFile
 import com.chiller3.bcr.output.OutputFilenameGenerator
+import com.chiller3.bcr.transcription.TranscriptionModel
 import com.chiller3.bcr.output.OutputJson
 import com.chiller3.bcr.output.OutputPath
 import com.chiller3.bcr.output.ParameterType
@@ -545,6 +546,7 @@ class RecorderThread(
         val potentiallyEmptyDirs = mutableListOf<Pair<DocumentFile, List<String>>>()
 
         for ((item, itemPath) in directory.listFilesWithPathsRecursively()) {
+            if (itemPath.firstOrNull() == TranscriptionModel.DIRECTORY_NAME) continue
             if (item.isDirectory) {
                 potentiallyEmptyDirs.add(Pair(item, itemPath))
                 continue

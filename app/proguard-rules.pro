@@ -34,3 +34,8 @@
 -keep class com.chiller3.bcr.standalone.* {
     void main(java.lang.String[]);
 }
+
+# JNI entry points for the Qwen3-ASR native wrapper.
+-keep class com.chiller3.bcr.transcription.QwenAsr {
+    private static native <methods>;
+}

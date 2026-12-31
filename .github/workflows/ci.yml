@@ -39,6 +39,15 @@ jobs:
           java-version: 21
           cache: gradle
 
+      - name: Install pinned Android NDK and CMake
+        run: |
+          sdkmanager="$(command -v sdkmanager || true)"
+          if [[ -z "${sdkmanager}" ]]; then
+              sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "${sdkmanager}" --licenses > /dev/null
+          "${sdkmanager}" --install "ndk;28.2.13676358" "cmake;3.31.6"
+
       - name: Build and test
         # Debug build only since release builds require a signing key
         run: ./gradlew --no-daemon build zipDebug -x assembleRelease
