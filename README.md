@@ -189,7 +189,7 @@ Note that due to Android Storage Access Framework's poor performance, using subd
 
 ## Offline transcription
 
-Offline transcription is off by default. To enable it, confirm the approximately 1.88 GB download from the [official Qwen Hugging Face repository](https://huggingface.co/Qwen/Qwen3-ASR-0.6B). The download waits for an unmetered connection and uses up to about 3.8 GB of storage during installation. Transcription requires an arm64 device or an x86-64 device with AVX2 and FMA, with at least 5 GiB of RAM reported by Android.
+Offline transcription is off by default. To enable it, confirm the approximately 1.88 GB download from the [official Qwen Hugging Face repository](https://huggingface.co/Qwen/Qwen3-ASR-0.6B). The download waits for an unmetered connection and uses up to about 3.8 GB of storage during installation. Transcription requires an arm64 or x86-64 device with at least 5 GiB of RAM reported by Android.
 
 After the model is ready, BCR transcribes newly saved recordings in the background and saves a UTF-8 `*.transcript.txt` file next to each recording. Recordings made before the first device unlock are eligible after they migrate to the output directory. The job may be delayed while the battery is low, and processing on the CPU can take longer than the call itself. Turning transcription off cancels queued work and keeps the verified model for later use.
 

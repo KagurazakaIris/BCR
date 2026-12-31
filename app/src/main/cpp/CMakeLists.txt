@@ -49,14 +49,9 @@ if(QWEN_FULL_ENGINE)
         -Wextra
     )
 
-    if(ANDROID_ABI STREQUAL "x86_64")
-        # Keep the JNI entry points usable on baseline x86_64. Only call the
-        # optimized engine after checking the CPU and OS vector support.
-        target_compile_options(bcr_qwen_asr PRIVATE -mavx2 -mfma)
-        set_source_files_properties(qwen_asr_jni.c PROPERTIES
-            COMPILE_OPTIONS "-mno-avx;-mno-avx2;-mno-fma"
-        )
-    endif()
+    # Keep the Android x86_64 baseline: some emulator and hardware CPUs do
+    # not advertise AVX2/FMA. The engine uses NEON on arm64 and the portable
+    # kernels when AVX2 is unavailable.
 
     target_link_options(bcr_qwen_asr PRIVATE
         -Wl,-z,max-page-size=16384

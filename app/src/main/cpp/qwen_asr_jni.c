@@ -75,27 +75,18 @@ static int pick_thread_count(void) {
     return (int)cpus;
 }
 
-static int cpu_supported(void) {
-#if defined(__x86_64__)
-    __builtin_cpu_init();
-    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
-#else
-    return 1;
-#endif
-}
-
 JNIEXPORT jboolean JNICALL
 Java_com_chiller3_bcr_transcription_QwenAsr_nativeAvailable(JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
-    return cpu_supported() ? JNI_TRUE : JNI_FALSE;
+    return JNI_TRUE;
 }
 
 JNIEXPORT jlong JNICALL
 Java_com_chiller3_bcr_transcription_QwenAsr_nativeCreate(JNIEnv *env, jclass clazz,
                                                          jstring model_dir) {
     (void)clazz;
-    if (!model_dir || !cpu_supported()) {
+    if (!model_dir) {
         return 0;
     }
 
