@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+package com.chiller3.bcr.webdav
+
+import android.content.Context
+import android.os.UserManager
+import android.system.Os
+import android.system.OsConstants
+import android.util.AtomicFile
+import android.util.Log
+import com.chiller3.bcr.Notifications
+import com.chiller3.bcr.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.Executors
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+
+internal class WebDavQueue(context: Context) {
+    private val app = context.applicationContext
+    private val deviceContext = app.createDeviceProtectedStorageContext()
+    private val unlocked: Boolean
+        get() = app.getSystemService(UserManager::class.java).isUserUnlocked
+    private val credentialRoot: File
+        get() = File(app.noBackupFilesDir, "webdav")
+    private val deviceRoot: File
+        get() = File(deviceContext.noBackupFilesDir, "webdav")
+    private val routing: AtomicFile
+        get() = AtomicFile(File(deviceContext.noBackupFilesDir, "webdav-route"))
+    private val settingsStore: WebDavSettingsStore
+        get() = WebDavSettingsStore(app)
+
+    data class Summary(
+        val pending: Int,
+        val blocked: Int,
+        val otherDestination: Int,
+        val error: String?,
+        val blockedFile: String? = null,
+    )
+
+    class Draft internal constructor(val directory: File, internal val destination: String)
+
+    data class Attachment(val file: File, val basename: String, val mimeType: String)
+
+    @Serializable
+    private data class QueuedFile(val path: String, val name: String, val mimeType: String)
+
+    @Serializable
+    private data class Manifest(val destination: String, val files: List<QueuedFile>)
+
+    @Serializable
+    private data class Blocked(val reason: String, val remoteName: String?)
+
+    fun readSettings(): WebDavSettings? = synchronized(lock) {
+        if (!unlocked) return null
+        val settings = settingsStore.read() ?: return null
+        settings.copy(enabled = settings.enabled && routing.readOrNull() == settings.destination)
+    }
+
+    fun saveSettings(enabled: Boolean, address: String, username: String, password: String) {
+        val directory = if (!enabled && address.isBlank()) "" else
+            WebDavClient.directory(address).toASCIIString()
+        val user = username.trim()
+        require(':' !in user && (user.isNotEmpty() || password.isEmpty()))
+        val settings = WebDavSettings(enabled, directory, user, password)
+        synchronized(lock) {
+            // The route is the enable switch for both storage domains. When interrupted, an
+            // incomplete configuration is disabled rather than sending to the wrong destination.
+            if (!enabled) routing.write("")
+            settingsStore.save(settings)
+            if (enabled) routing.write(settings.destination)
+        }
+        if (enabled) {
+            retry()
+        } else {
+            WebDavJobService.cancel(app)
+            changed()
+        }
+    }
+
+    fun newDraft(deviceProtected: Boolean): Draft? {
+        val destination = if (deviceProtected) {
+            synchronized(lock) { routing.readOrNull()?.takeIf(String::isNotEmpty) }
+        } else {
+            readSettings()?.takeIf { it.enabled }?.destination
+        } ?: return null
+        val root = if (deviceProtected) deviceRoot else credentialRoot
+        if (root.mkdirs()) syncDirectory(root.parentFile!!)
+        val directory = File(root, "$ACTIVE_DRAFT${UUID.randomUUID()}/$PAYLOAD")
+        if (!directory.mkdirs()) throw IOException("Failed to create WebDAV staging directory")
+        return Draft(directory, destination)
+    }
+
+    fun commit(draft: Draft, attachments: List<Attachment>) {
+        require(attachments.isNotEmpty())
+        val directory = draft.directory
+        val entry = directory.parentFile!!
+        val id = entry.name.removePrefix(ACTIVE_DRAFT)
+        val files = attachments.map { attachment ->
+            val extension = attachment.file.extension
+            // Keep the generated basename recognizable, with a per-recording suffix to avoid
+            // collisions even when the user's filename template has no timestamp.
+            val name = attachment.basename.codePoints().limit(42).toArray()
+                .let { String(it, 0, it.size) }
+                .replace('/', '_').replace('\\', '_')
+            val suffix = if (extension.isEmpty()) "" else ".$extension"
+            QueuedFile(attachment.file.relativeTo(directory).path, "$name-$id$suffix",
+                attachment.mimeType)
+        }
+        attachments.asSequence()
+            .flatMap {
+                generateSequence(it.file.parentFile, File::getParentFile)
+                    .takeWhile { parent -> parent.toPath().startsWith(directory.toPath()) }
+            }
+            .distinct()
+            .forEach(::syncDirectory)
+        AtomicFile(File(entry, MANIFEST)).write(Json.encodeToString(Manifest(draft.destination, files)))
+        publish(entry, id)
+    }
+
+    private fun publish(entry: File, id: String) {
+        syncDirectory(entry)
+        val target = File(entry.parentFile!!, "$READY$id")
+        if (!entry.renameTo(target)) throw IOException("Failed to publish WebDAV queue entry")
+        // The entry is now visible to workers. Do not fall back to the old path after this point.
+        try {
+            syncDirectory(target.parentFile!!)
+        } catch (_: Exception) {
+            Log.w(TAG, "Could not sync WebDAV queue directory")
+        }
+        changed()
+    }
+
+    fun abandon(draft: Draft) {
+        val entry = draft.directory.parentFile!!
+        AtomicFile(File(entry, MANIFEST)).delete()
+        // A failed move can leave the only local copy in this draft.
+        entry.walkBottomUp().filter(File::isDirectory).forEach { it.delete() }
+    }
+
+    fun summary(): Summary = synchronized(lock) {
+        val destination = readSettings()?.destination
+        val entries = entries()
+        val manifests = entries.associateWith(::manifest)
+        val current = entries.filter { destination != null && manifests[it]?.destination == destination }
+        val errors = current.mapNotNull {
+            AtomicFile(File(it, ERROR)).readOrNull()?.let { text ->
+                runCatching { Json.decodeFromString<Blocked>(text) }.getOrElse { Blocked("local", null) }
+            }
+        }
+        val unreadable = manifests.values.count { it == null }
+        val error = errors.firstOrNull()
+        Summary(current.size + unreadable, errors.size + unreadable,
+            entries.size - current.size - unreadable,
+            error?.reason ?: "local".takeIf { unreadable != 0 }, error?.remoteName)
+    }
+
+    fun retry() {
+        val settings = readSettings()?.takeIf { it.enabled } ?: return
+        synchronized(lock) {
+            entries().filter { manifest(it)?.destination == settings.destination }
+                .forEach { AtomicFile(File(it, ERROR)).delete() }
+        }
+        changed()
+        if (entries().isNotEmpty()) WebDavJobService.schedule(app, force = true)
+    }
+
+    fun schedule() {
+        try {
+            if (unlocked && synchronized(lock) { !routing.readOrNull().isNullOrEmpty() } &&
+                entries().isNotEmpty()) {
+                WebDavJobService.schedule(app)
+            }
+        } catch (_: Exception) {
+            Log.w(TAG, "Could not schedule WebDAV queue")
+        }
+    }
+
+    fun recoverAfterStartup() {
+        if (!unlocked) return
+        recoveryExecutor.execute {
+            try {
+                var recovered = false
+                for (root in roots()) {
+                    root.listFiles { file -> file.isDirectory && file.name.startsWith(DONE) }
+                        ?.forEach { it.deleteRecursively() }
+                    val drafts = root.listFiles { file ->
+                        file.isDirectory && file.name.startsWith(DRAFT) &&
+                                !file.name.startsWith(ACTIVE_DRAFT)
+                    }.orEmpty()
+                    for (entry in drafts) {
+                        try {
+                            val manifest = manifest(entry)
+                            if (manifest != null && manifest.files.isNotEmpty() &&
+                                manifest.files.all { payload(entry, it).isFile }) {
+                                // The prior process finished local staging before it was stopped.
+                                publish(entry, entry.name.takeLast(UUID_LENGTH))
+                            } else {
+                                recovered = recoverLocalFiles(entry) || recovered
+                            }
+                        } catch (_: Exception) {
+                            Log.w(TAG, "Could not recover WebDAV draft")
+                        }
+                    }
+                }
+                if (recovered) {
+                    Notifications(app).notifyWebDav(R.string.webdav_notification_recovered, failed = true)
+                }
+            } finally {
+                schedule()
+            }
+        }
+    }
+
+    private fun recoverLocalFiles(entry: File): Boolean {
+        val source = File(entry, PAYLOAD)
+        val files = source.walkTopDown().filter(File::isFile).toList()
+        if (files.isNotEmpty()) {
+            val local = app.getExternalFilesDir(null) ?: return false
+            val target = File(local, "WebDAV recovery/${entry.name.takeLast(UUID_LENGTH)}")
+            for (file in files) {
+                var dest = File(target, file.relativeTo(source).path)
+                if (!dest.parentFile!!.isDirectory && !dest.parentFile!!.mkdirs()) {
+                    throw IOException("Cannot create local recovery directory")
+                }
+                val staging = Files.createTempFile(dest.parentFile!!.toPath(), ".recover-", ".tmp").toFile()
+                try {
+                    staging.outputStream().use { output ->
+                        file.inputStream().use { it.copyTo(output) }
+                        output.fd.sync()
+                    }
+                    // A failed recovery leaves the source intact. Recover only to local storage.
+                    if (dest.exists()) {
+                        dest = File(dest.parentFile, "${UUID.randomUUID()}-${dest.name}")
+                    }
+                    Files.move(staging.toPath(), dest.toPath())
+                    syncDirectory(dest.parentFile!!)
+                    if (!file.delete()) throw IOException("Cannot remove recovered draft file")
+                } finally {
+                    staging.delete()
+                }
+            }
+        }
+        entry.deleteRecursively()
+        return files.isNotEmpty()
+    }
+
+    data class DrainResult(val retry: Boolean, val archived: Boolean, val blocked: Boolean)
+
+    fun drain(
+        connect: (URL) -> HttpURLConnection,
+        checkActive: () -> Unit,
+    ): DrainResult {
+        val settings = try {
+            readSettings()?.takeIf { it.enabled }
+        } catch (_: Exception) {
+            return DrainResult(retry = false, archived = false, blocked = true)
+        } ?: return DrainResult(retry = false, archived = false, blocked = false)
+        val client = WebDavClient(WebDavClient.directory(settings.address),
+            settings.username, settings.password, connect, checkActive)
+        var retry = false
+        var archived = false
+        var blocked = false
+        for (entry in entries()) {
+            checkActive()
+            val manifest = manifest(entry) ?: continue
+            if (manifest.destination != settings.destination || File(entry, ERROR).exists()) {
+                continue
+            }
+            var remoteName: String? = null
+            try {
+                if (settings != readSettings()) break
+                val verified = File(entry, VERIFIED)
+                if (AtomicFile(verified).readOrNull() != VERIFIED) {
+                    for (file in manifest.files) {
+                        if (settings != readSettings()) return DrainResult(retry, archived, blocked)
+                        remoteName = file.name
+                        val local = payload(entry, file)
+                        if (!local.isFile) throw FileNotFoundException()
+                        client.archive(local, file.name, file.mimeType)
+                    }
+                }
+                synchronized(lock) {
+                    checkActive()
+                    if (settings != readSettings()) return DrainResult(retry, archived, blocked)
+                    if (AtomicFile(verified).readOrNull() != VERIFIED) {
+                        AtomicFile(verified).write(VERIFIED)
+                        syncDirectory(entry)
+                    }
+                    for (file in manifest.files) {
+                        val local = payload(entry, file)
+                        if (local.exists() && !local.delete()) {
+                            throw IOException("Failed to remove verified local file")
+                        }
+                    }
+                    // Keep the verification marker until cleanup of every payload has succeeded.
+                    val done = File(entry.parentFile!!, "$DONE${entry.name.removePrefix(READY)}")
+                    if (!entry.renameTo(done)) throw IOException("Failed to retire WebDAV entry")
+                    done.deleteRecursively()
+                    archived = true
+                }
+            } catch (e: IOException) {
+                checkActive()
+                val error = when (e) {
+                    is WebDavClient.VerificationFailure -> "verification"
+                    is WebDavClient.HttpFailure -> if (e.retryable) null else "http:${e.status}"
+                    is SSLHandshakeException, is SSLPeerUnverifiedException -> "tls"
+                    is FileNotFoundException -> "local"
+                    else -> null
+                }
+                if (error == null) {
+                    retry = true
+                } else {
+                    synchronized(lock) {
+                        if (settings != readSettings()) return DrainResult(retry, archived, blocked)
+                        AtomicFile(File(entry, ERROR)).write(Json.encodeToString(Blocked(error, remoteName)))
+                    }
+                    blocked = true
+                }
+            } finally {
+                changed()
+            }
+        }
+        return DrainResult(retry, archived, blocked)
+    }
+
+    private fun entries(): List<File> = if (unlocked) {
+        roots().flatMap { root ->
+            root.listFiles { file -> file.isDirectory && file.name.startsWith(READY) }.orEmpty().toList()
+        }.sortedBy(File::lastModified)
+    } else {
+        emptyList()
+    }
+
+    private fun roots() = listOf(credentialRoot, deviceRoot)
+
+    private fun manifest(entry: File): Manifest? = runCatching {
+        AtomicFile(File(entry, MANIFEST)).readOrNull()?.let { Json.decodeFromString<Manifest>(it) }
+    }.getOrNull()
+
+    private fun payload(entry: File, file: QueuedFile): File {
+        val root = File(entry, PAYLOAD).canonicalFile
+        val payload = File(root, file.path).canonicalFile
+        check(payload != root && payload.toPath().startsWith(root.toPath()))
+        return payload
+    }
+
+    private fun AtomicFile.readOrNull(): String? = try {
+        readFully().decodeToString()
+    } catch (_: FileNotFoundException) {
+        null
+    }
+
+    private fun AtomicFile.write(text: String) {
+        val output = startWrite()
+        try {
+            output.write(text.encodeToByteArray())
+            output.fd.sync()
+            finishWrite(output)
+        } catch (e: Exception) {
+            failWrite(output)
+            throw e
+        }
+        if (readOrNull() != text) throw IOException("Failed to persist WebDAV queue state")
+    }
+
+    private fun syncDirectory(directory: File) {
+        val fd = Os.open(directory.path, OsConstants.O_RDONLY or OsConstants.O_CLOEXEC, 0)
+        try {
+            Os.fsync(fd)
+        } finally {
+            Os.close(fd)
+        }
+    }
+
+    companion object {
+        private const val TAG = "WebDavQueue"
+        private const val DRAFT = "draft-"
+        private const val READY = "ready-"
+        private const val DONE = "done-"
+        private const val MANIFEST = "manifest.json"
+        private const val ERROR = "blocked"
+        private const val VERIFIED = "verified"
+        private const val PAYLOAD = "payload"
+        private const val UUID_LENGTH = 36
+        private val ACTIVE_DRAFT = "$DRAFT${UUID.randomUUID()}-"
+        private val lock = Any()
+        private val recoveryExecutor = Executors.newSingleThreadExecutor()
+        private val version = MutableStateFlow(0L)
+        val changes = version.asStateFlow()
+
+        private fun changed() = version.update { it + 1 }
+    }
+}

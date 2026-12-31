@@ -25,6 +25,7 @@ import com.chiller3.bcr.extension.getExtensionFromMimeTypeCompat
 import com.chiller3.bcr.extension.moveToDirectory
 import com.chiller3.bcr.extension.renameToPreserveExt
 import com.chiller3.bcr.extension.toDocumentFile
+import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 
@@ -234,8 +235,12 @@ class OutputDirUtils(private val context: Context, private val redactor: Redacto
      *
      * @throws IOException if the file could not be created in the default directory
      */
-    fun createFileInDefaultDir(path: List<String>, mimeType: String): DocumentFile {
-        val defaultDir = DocumentFile.fromFile(prefs.defaultOutputDir)
+    fun createFileInDefaultDir(
+        path: List<String>,
+        mimeType: String,
+        directory: File = prefs.defaultOutputDir,
+    ): DocumentFile {
+        val defaultDir = DocumentFile.fromFile(directory)
 
         return createFileWithFallback(defaultDir, path, mimeType)
     }

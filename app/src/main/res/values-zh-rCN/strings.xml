@@ -277,4 +277,32 @@
     <string name="browser_not_found">web 浏览器不可用</string>
     <string name="documentsui_not_found">Android 内置文件管理器 (DocumentsUI) 不可用</string>
     <string name="contact_picker_not_found">Android 系统联系人选择器不可用</string>
+
+    <!-- WebDAV settings -->
+    <string name="pref_webdav_name">WebDAV</string>
+    <string name="pref_webdav_summary_off">已关闭</string>
+    <string name="webdav_enabled">将录音上传到 WebDAV</string>
+    <string name="webdav_address_label">目录 URL</string>
+    <string name="webdav_username_label">用户名（可选）</string>
+    <string name="webdav_password_label">密码（可选）</string>
+    <string name="webdav_error_url_required">请输入目录 URL</string>
+    <string name="webdav_error_url_https">URL 必须使用 HTTPS</string>
+    <string name="webdav_error_url_invalid">请输入有效的 HTTPS URL，不能包含凭据、查询参数或片段</string>
+    <string name="webdav_status_pending">待上传：%d</string>
+    <string name="webdav_status_blocked">已阻止：%d</string>
+    <string name="webdav_status_other_destination">其他目标：%d</string>
+    <string name="webdav_status_error_verification">远端文件校验失败</string>
+    <string name="webdav_status_error_tls">TLS 连接验证失败</string>
+    <string name="webdav_status_error_local">本地文件错误</string>
+    <string name="webdav_status_error_http">服务器返回 HTTP %s</string>
+    <string name="webdav_status_error_unknown">WebDAV 上传失败</string>
+    <string name="webdav_retry">重试</string>
+    <string name="webdav_save_failed">保存 WebDAV 设置失败</string>
+    <string name="webdav_error_username">请输入不含冒号的用户名</string>
+
+    <string name="webdav_notification_pending">通话录音已加入 WebDAV 上传队列</string>
+    <string name="webdav_notification_success">通话录音已归档到 WebDAV</string>
+    <string name="webdav_notification_failure">WebDAV 归档受阻</string>
+    <string name="webdav_notification_queue_error">无法将录音加入 WebDAV 上传队列</string>
+    <string name="webdav_notification_recovered">中断的录音已保存到 WebDAV recovery 文件夹</string>
 </resources>

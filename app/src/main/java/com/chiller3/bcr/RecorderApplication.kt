@@ -9,6 +9,7 @@ import android.app.Application
 import android.util.Log
 import androidx.core.net.toFile
 import com.chiller3.bcr.output.OutputDirUtils
+import com.chiller3.bcr.webdav.WebDavQueue
 
 class RecorderApplication : Application() {
     override fun onCreate() {
@@ -47,6 +48,7 @@ class RecorderApplication : Application() {
         prefs.migrateTemplate()
         prefs.migrateAudioSource()
         prefs.migrateRecordRules()
+        WebDavQueue(this).recoverAfterStartup()
     }
 
     companion object {

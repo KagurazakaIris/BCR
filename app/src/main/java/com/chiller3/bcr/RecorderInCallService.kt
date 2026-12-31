@@ -11,12 +11,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.UserManager
 import android.telecom.Call
 import android.telecom.InCallService
 import android.util.Log
 import androidx.annotation.StringRes
 import com.chiller3.bcr.extension.threadIdCompat
 import com.chiller3.bcr.output.OutputFile
+import com.chiller3.bcr.webdav.WebDavQueue
 import kotlin.random.Random
 
 class RecorderInCallService : InCallService(), RecorderThread.OnRecordingCompletedListener {
@@ -481,6 +483,12 @@ class RecorderInCallService : InCallService(), RecorderThread.OnRecordingComplet
             when (status) {
                 RecorderThread.Status.Succeeded -> {
                     notifications.notifyRecordingSuccess(file!!, additionalFiles)
+                }
+                RecorderThread.Status.QueuedForWebDav -> {
+                    if (getSystemService(UserManager::class.java).isUserUnlocked) {
+                        notifications.notifyWebDav(R.string.webdav_notification_pending)
+                        WebDavQueue(this).schedule()
+                    }
                 }
                 is RecorderThread.Status.Failed -> {
                     val message = buildString {
