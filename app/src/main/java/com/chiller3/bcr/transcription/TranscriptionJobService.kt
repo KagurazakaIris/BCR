@@ -31,6 +31,7 @@ import com.chiller3.bcr.R
 import com.chiller3.bcr.RecorderProvider
 import com.chiller3.bcr.extension.toDocumentFile
 import com.chiller3.bcr.output.OutputFile
+import com.chiller3.bcr.webdav.WebDavQueue
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
@@ -47,25 +48,36 @@ class TranscriptionJobService : JobService() {
         val cancelled = AtomicBoolean()
         stopped[params.jobId] = cancelled
         executor.execute {
+            var retry = false
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                if (!cancelled.get()) transcribe(params, cancelled::get)
+                if (!cancelled.get()) {
+                    if (isWebDavJob(params.jobId)) {
+                        retry = transcribeWebDav(cancelled::get)
+                    } else {
+                        transcribe(params, cancelled::get)
+                    }
+                }
             } catch (_: InterruptedIOException) {
                 // The scheduler can stop us between chunks. The checkpoint stays available.
             } catch (e: Exception) {
                 // Log the type only: MediaExtractor and SAF errors can contain the recording URI.
                 Log.w(TAG, "Transcription failed (${e.javaClass.simpleName})")
-                if (!cancelled.get()) notifyResult(params.jobId, null)
+                if (!cancelled.get()) {
+                    if (isWebDavJob(params.jobId)) retry = true else notifyResult(params.jobId, null)
+                }
             } catch (e: LinkageError) {
                 Log.e(TAG, "Could not load the offline transcription engine", e)
-                if (!cancelled.get()) notifyResult(params.jobId, null)
+                if (!cancelled.get() && !isWebDavJob(params.jobId)) notifyResult(params.jobId, null)
             } finally {
                 handler.post {
                     if (stopped[params.jobId] === cancelled) {
                         stopped.remove(params.jobId)
-                        checkpoint(this, params.jobId).delete()
-                        jobFinished(params, false)
-                    } else if (getSystemService(JobScheduler::class.java).getPendingJob(params.jobId) == null) {
+                        if (!isWebDavJob(params.jobId)) checkpoint(this, params.jobId).delete()
+                        jobFinished(params, retry && params.jobId != WEBDAV_RECOVERY)
+                    } else if (!isWebDavJob(params.jobId) &&
+                        getSystemService(JobScheduler::class.java).getPendingJob(params.jobId) == null
+                    ) {
                         checkpoint(this, params.jobId).delete()
                     }
                 }
@@ -95,7 +107,33 @@ class TranscriptionJobService : JobService() {
 
         val directory = TranscriptionModel.installedDirectory(this)
             ?: throw FileNotFoundException("Offline transcription model is missing")
-        val checkpoint = checkpoint(this, params.jobId)
+        val text = transcribeRecording(uri, directory, checkpoint(this, params.jobId), stopped)
+        val result = output.write(this, text, stopped) ?: return
+        notifyResult(params.jobId, result.uri)
+    }
+
+    private fun transcribeWebDav(stopped: () -> Boolean): Boolean {
+        val prefs = Preferences(this)
+        if (!prefs.transcriptionEnabled) return false
+        val queue = WebDavQueue(this)
+        if (!queue.hasPendingTranscription()) return false
+        TranscriptionModel.refresh(this)
+        val directory = TranscriptionModel.installedDirectory(this) ?: return true
+        queue.prepareTranscripts(
+            stopped = { stopped() || !prefs.transcriptionEnabled },
+            transcribe = { uri, checkpoint, checkStopped ->
+                transcribeRecording(uri, directory, checkpoint, checkStopped)
+            },
+        )
+        return false
+    }
+
+    private fun transcribeRecording(
+        uri: Uri,
+        directory: File,
+        checkpoint: AtomicFile,
+        stopped: () -> Boolean,
+    ): String {
         val progress = try {
             JSONObject(checkpoint.readFully().toString(Charsets.UTF_8))
         } catch (_: FileNotFoundException) {
@@ -131,8 +169,7 @@ class TranscriptionJobService : JobService() {
         } finally {
             model?.close()
         }
-        val result = output.write(this, transcript.toString(), stopped) ?: return
-        notifyResult(params.jobId, result.uri)
+        return transcript.toString()
     }
 
     private fun notifyResult(id: Int, result: Uri?) {
@@ -154,8 +191,32 @@ class TranscriptionJobService : JobService() {
         private const val TAG = "TranscriptionJob"
         private const val EXTRA_URI = "uri"
         private const val EXTRA_PATH = "path"
+        private const val WEBDAV_IMMEDIATE = -1
+        private const val WEBDAV_RECOVERY = -2
         // Keep only one native inference context alive, including across JobService restarts.
         private val executor = Executors.newSingleThreadExecutor()
+
+        private fun isWebDavJob(id: Int) = id == WEBDAV_IMMEDIATE || id == WEBDAV_RECOVERY
+
+        @Synchronized
+        internal fun scheduleWebDav(context: Context) {
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            val component = ComponentName(context, TranscriptionJobService::class.java)
+            fun schedule(id: Int, interval: Long? = null) {
+                if (scheduler.getPendingJob(id) != null) return
+                val job = JobInfo.Builder(id, component)
+                    .setPersisted(true)
+                    .setRequiresBatteryNotLow(true)
+                if (interval != null) job.setPeriodic(interval)
+                if (scheduler.schedule(job.build()) != JobScheduler.RESULT_SUCCESS) {
+                    Log.w(TAG, "Could not schedule WebDAV transcription")
+                }
+            }
+
+            // Also covers entries committed just as the immediate job finishes.
+            schedule(WEBDAV_RECOVERY, 30 * 60 * 1000L)
+            schedule(WEBDAV_IMMEDIATE)
+        }
 
         private fun checkpointDir(context: Context) = File(context.cacheDir, "transcription")
 

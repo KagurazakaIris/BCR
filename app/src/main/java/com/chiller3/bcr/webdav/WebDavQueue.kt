@@ -3,13 +3,18 @@
 package com.chiller3.bcr.webdav
 
 import android.content.Context
+import android.net.Uri
 import android.os.UserManager
 import android.system.Os
 import android.system.OsConstants
 import android.util.AtomicFile
 import android.util.Log
+import androidx.core.net.toUri
 import com.chiller3.bcr.Notifications
+import com.chiller3.bcr.Preferences
 import com.chiller3.bcr.R
+import com.chiller3.bcr.transcription.TranscriptionJobService
+import com.chiller3.bcr.transcription.TranscriptionOutput
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -18,6 +23,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
@@ -56,7 +62,11 @@ internal class WebDavQueue(context: Context) {
     private data class QueuedFile(val path: String, val name: String, val mimeType: String)
 
     @Serializable
-    private data class Manifest(val destination: String, val files: List<QueuedFile>)
+    private data class Manifest(
+        val destination: String,
+        val files: List<QueuedFile>,
+        val transcriptionRequired: Boolean? = null,
+    )
 
     @Serializable
     private data class Blocked(val reason: String, val remoteName: String?)
@@ -124,7 +134,8 @@ internal class WebDavQueue(context: Context) {
             }
             .distinct()
             .forEach(::syncDirectory)
-        AtomicFile(File(entry, MANIFEST)).write(Json.encodeToString(Manifest(draft.destination, files)))
+        val required = Preferences(app).transcriptionEnabled
+        writeManifest(entry, Manifest(draft.destination, files, required))
         publish(entry, id)
     }
 
@@ -172,17 +183,89 @@ internal class WebDavQueue(context: Context) {
                 .forEach { AtomicFile(File(it, ERROR)).delete() }
         }
         changed()
-        if (entries().isNotEmpty()) WebDavJobService.schedule(app, force = true)
+        schedule(force = true)
     }
 
-    fun schedule() {
+    fun schedule(force: Boolean = false) {
         try {
-            if (unlocked && synchronized(lock) { !routing.readOrNull().isNullOrEmpty() } &&
-                entries().isNotEmpty()) {
-                WebDavJobService.schedule(app)
+            if (!unlocked) return
+            if (Preferences(app).transcriptionEnabled && hasPendingTranscription()) {
+                TranscriptionJobService.scheduleWebDav(app)
+            }
+            if (synchronized(lock) { !routing.readOrNull().isNullOrEmpty() } && entries().isNotEmpty()) {
+                WebDavJobService.schedule(app, force)
             }
         } catch (_: Exception) {
             Log.w(TAG, "Could not schedule WebDAV queue")
+        }
+    }
+
+    fun hasPendingTranscription(): Boolean = entries().any { entry ->
+        !File(entry, ERROR).exists() && !File(entry, VERIFIED).exists() &&
+            manifest(entry)?.let { it.transcriptionRequired != false } == true
+    }
+
+    fun prepareTranscripts(
+        stopped: () -> Boolean,
+        transcribe: (Uri, AtomicFile, () -> Boolean) -> String,
+    ) {
+        fun checkActive() {
+            if (stopped()) throw InterruptedIOException()
+        }
+
+        var prepared = false
+        var blocked = false
+        try {
+            for (entry in entries()) {
+                checkActive()
+                if (File(entry, ERROR).exists()) continue
+                val manifest = uploadManifest(entry) ?: continue
+                if (manifest.transcriptionRequired != true) continue
+                val checkpoint = AtomicFile(File(entry, TRANSCRIPTION_PROGRESS))
+                try {
+                    val audio = manifest.files.first { it.mimeType.startsWith("audio/") }
+                    val source = payload(entry, audio)
+                    if (!source.isFile) throw FileNotFoundException()
+                    val name = "${audio.name.substringBeforeLast('.')}.transcript.txt"
+                    val transcript = QueuedFile(name, name, TranscriptionOutput.MIME_TYPE)
+                    val text = transcribe(source.toUri(), checkpoint, stopped)
+                    checkActive()
+                    val target = payload(entry, transcript)
+                    AtomicFile(target).write(text)
+                    syncDirectory(target.parentFile!!)
+                    checkActive()
+                    synchronized(lock) {
+                        writeManifest(entry, manifest.copy(
+                            files = manifest.files + transcript, transcriptionRequired = false,
+                        ))
+                        checkpoint.delete()
+                    }
+                    prepared = true
+                } catch (e: InterruptedIOException) {
+                    if (stopped()) throw e
+                    blockTranscription(entry, checkpoint)
+                    blocked = true
+                } catch (_: Exception) {
+                    checkActive()
+                    blockTranscription(entry, checkpoint)
+                    blocked = true
+                } catch (_: LinkageError) {
+                    checkActive()
+                    blockTranscription(entry, checkpoint)
+                    blocked = true
+                }
+            }
+        } finally {
+            if (prepared) schedule()
+            if (prepared || blocked) changed()
+            if (blocked) Notifications(app).notifyWebDav(R.string.webdav_notification_failure, failed = true)
+        }
+    }
+
+    private fun blockTranscription(entry: File, checkpoint: AtomicFile) {
+        synchronized(lock) {
+            checkpoint.delete()
+            AtomicFile(File(entry, ERROR)).write(Json.encodeToString(Blocked("transcription", null)))
         }
     }
 
@@ -273,10 +356,11 @@ internal class WebDavQueue(context: Context) {
         var blocked = false
         for (entry in entries()) {
             checkActive()
-            val manifest = manifest(entry) ?: continue
+            val manifest = uploadManifest(entry) ?: continue
             if (manifest.destination != settings.destination || File(entry, ERROR).exists()) {
                 continue
             }
+            if (manifest.transcriptionRequired == true) continue
             var remoteName: String? = null
             try {
                 if (settings != readSettings()) break
@@ -344,9 +428,28 @@ internal class WebDavQueue(context: Context) {
 
     private fun roots() = listOf(credentialRoot, deviceRoot)
 
-    private fun manifest(entry: File): Manifest? = runCatching {
-        AtomicFile(File(entry, MANIFEST)).readOrNull()?.let { Json.decodeFromString<Manifest>(it) }
-    }.getOrNull()
+    private fun manifest(entry: File): Manifest? = synchronized(lock) {
+        runCatching {
+            AtomicFile(File(entry, MANIFEST)).readOrNull()?.let { Json.decodeFromString<Manifest>(it) }
+        }.getOrNull()
+    }
+
+    private fun writeManifest(entry: File, manifest: Manifest) {
+        AtomicFile(File(entry, MANIFEST)).write(Json.encodeToString(manifest))
+        try {
+            syncDirectory(entry)
+        } catch (_: Exception) {
+            Log.w(TAG, "Could not sync WebDAV manifest directory")
+        }
+    }
+
+    private fun uploadManifest(entry: File): Manifest? = synchronized(lock) {
+        val manifest = manifest(entry) ?: return null
+        if (manifest.transcriptionRequired != null) return manifest
+        // Resolve entries from older versions before either worker can process them.
+        val required = !File(entry, VERIFIED).exists() && Preferences(app).transcriptionEnabled
+        manifest.copy(transcriptionRequired = required).also { writeManifest(entry, it) }
+    }
 
     private fun payload(entry: File, file: QueuedFile): File {
         val root = File(entry, PAYLOAD).canonicalFile
@@ -390,6 +493,7 @@ internal class WebDavQueue(context: Context) {
         private const val DONE = "done-"
         private const val MANIFEST = "manifest.json"
         private const val ERROR = "blocked"
+        private const val TRANSCRIPTION_PROGRESS = "transcription-progress.json"
         private const val VERIFIED = "verified"
         private const val PAYLOAD = "payload"
         private const val UUID_LENGTH = 36

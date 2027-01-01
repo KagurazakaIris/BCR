@@ -58,6 +58,7 @@ import com.chiller3.bcr.output.Retention
 import com.chiller3.bcr.rule.RecordRulesActivity
 import com.chiller3.bcr.transcription.TranscriptionModel
 import com.chiller3.bcr.transcription.TranscriptionJobService
+import com.chiller3.bcr.webdav.WebDavQueue
 import com.chiller3.bcr.ui.AppScreen
 import com.chiller3.bcr.ui.BetterSegmentedShapes
 import com.chiller3.bcr.ui.Preference
@@ -301,6 +302,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                     if (transcriptionState.supported) {
                         if (transcriptionState.ready) {
                             prefs.transcriptionEnabled = true
+                            WebDavQueue(context).schedule()
                             reloadPrefs++
                         } else {
                             showTranscriptionConsent = true

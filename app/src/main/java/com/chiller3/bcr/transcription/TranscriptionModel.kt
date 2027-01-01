@@ -23,6 +23,7 @@ import android.util.Log
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import com.chiller3.bcr.R
+import com.chiller3.bcr.webdav.WebDavQueue
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -202,6 +203,7 @@ object TranscriptionModel {
                 if (!staging.renameTo(installed)) throw IOException("Failed to install the model")
                 cancelDownload(context)
             }
+            WebDavQueue(context).schedule()
         } catch (_: InterruptedIOException) {
             // A stopped job can retry from the original DownloadManager files.
         } catch (e: Exception) {
