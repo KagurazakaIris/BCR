@@ -92,7 +92,7 @@ As the name alludes, BCR intends to be a basic as possible. The project will hav
 
 Open **Recordings** from the main screen to play local recordings, view call details and transcripts, or rename and delete files. Calls appear with their saved details when metadata is available; older recordings without metadata still appear by filename. You can request offline transcription for one recording, selected recordings, or the entire library once the model is installed. When renaming or deleting audio, you can explicitly include the matching metadata and transcript. The library reads the selected output directory and BCR's fallback directory. Recordings already archived to WebDAV are stored on the server.
 
-Search the local library by filename, relative path, contact, or phone number. Search is case-insensitive and supports multiple keywords; select-all and batch transcription apply only to the current results.
+Search the local library by transcript content or phone number. Search is case-insensitive and supports multiple keywords; filenames, paths, and contact names are not searched. Select-all and batch transcription apply only to the current results.
 
 Open **Transcription tasks** from the library to follow queued and running work. The task view shows queue position, processing stage, elapsed time, and measured segment progress when available. Progress updates at segment boundaries; it does not estimate word-by-word progress inside a segment.
 

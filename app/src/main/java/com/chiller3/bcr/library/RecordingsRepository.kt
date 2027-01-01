@@ -21,6 +21,7 @@ import com.chiller3.bcr.transcription.TranscriptionJobService
 import com.chiller3.bcr.transcription.TranscriptionModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -190,6 +191,34 @@ internal class RecordingsRepository(context: Context) {
             }
         }
     }
+
+    /**
+     * Stream a UTF-8 text file through [matcher] without applying the UI text display size limit.
+     * Reading stops early once the matcher has found every keyword.
+     *
+     * @throws IOException if the file cannot be opened or read.
+     */
+    suspend fun matchesText(uri: Uri, matcher: TranscriptSearchMatcher): Boolean =
+        withContext(Dispatchers.IO) {
+            when (uri.scheme) {
+                ContentResolver.SCHEME_FILE, ContentResolver.SCHEME_CONTENT -> Unit
+                else -> throw IllegalArgumentException("Unsupported URI scheme")
+            }
+            val input = contentResolver.openInputStream(uri)
+                ?: throw FileNotFoundException("Could not open file")
+            input.bufferedReader(Charsets.UTF_8).use { reader ->
+                val buffer = CharArray(STREAM_SEARCH_BUFFER_CHARS)
+                while (true) {
+                    ensureActive()
+                    val count = reader.read(buffer)
+                    if (count < 0) break
+                    if (matcher.feed(buffer, 0, count)) {
+                        return@withContext true
+                    }
+                }
+            }
+            matcher.finish()
+        }
 
     /**
      * Rename a recording and, when [includeCompanions] is true, its paired metadata/transcript
@@ -1285,6 +1314,7 @@ internal class RecordingsRepository(context: Context) {
         private const val MAX_TRAVERSED_DIRECTORIES = 10_000
         private const val MAX_NAME_BYTES = 255
         private const val MAX_TEXT_CHARS = 1_000_000
+        private const val STREAM_SEARCH_BUFFER_CHARS = 8192
         private const val MAX_METADATA_BYTES = 256 * 1024
         private const val MAX_CALL_INFO_CACHE_ENTRIES = 4096
 
