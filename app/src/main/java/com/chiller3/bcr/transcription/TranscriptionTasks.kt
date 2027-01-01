@@ -175,6 +175,22 @@ internal data class TaskItem(
     val canRetry: Boolean,
 )
 
+internal fun requeueInterruptedLocalTask(
+    task: TranscriptionTask,
+    savedChunks: Int?,
+    now: Long,
+): TranscriptionTask = task.copy(
+    status = TaskStatus.QUEUED,
+    stage = TaskStage.QUEUED,
+    errorCode = null,
+    startedAt = null,
+    finishedAt = null,
+    chunksDone = savedChunks,
+    chunkIndex = null,
+    decodedSamples = null,
+    updatedAt = now,
+)
+
 internal fun selectLocalTasksToSchedule(
     tasks: List<TranscriptionTask>,
     pendingLocalJobIds: Set<Int>,
@@ -546,19 +562,9 @@ internal object TranscriptionTasks {
             val stale = now - task.updatedAt > STALE_GRACE_MS
             when {
                 task.status == TaskStatus.RUNNING && notAlive && stale -> {
-                    val chunks = task.chunksDone ?: readLocalCheckpointChunks(app, jobId)
-                    val next = if (hasPending) {
-                        task.copy(
-                            status = TaskStatus.QUEUED,
-                            stage = TaskStage.QUEUED,
-                            errorCode = null,
-                            finishedAt = null,
-                            startedAt = null,
-                            chunksDone = chunks,
-                            chunkIndex = null,
-                            decodedSamples = null,
-                            updatedAt = now,
-                        )
+                    val chunks = readLocalCheckpointChunks(app, jobId)
+                    val next = if (task.sourceUri != null) {
+                        requeueInterruptedLocalTask(task, chunks, now)
                     } else {
                         task.copy(
                             status = TaskStatus.FAILED,

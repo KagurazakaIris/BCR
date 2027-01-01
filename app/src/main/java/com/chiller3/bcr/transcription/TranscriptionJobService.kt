@@ -39,6 +39,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -111,7 +112,7 @@ class TranscriptionJobService : JobService() {
                         // Failures and scheduler stops keep them so retry/resume can continue.
                         jobFinished(params, retry && params.jobId != WEBDAV_RECOVERY)
                         if (!webDav) {
-                            requestLocalQueue(app, params.jobId)
+                            requestLocalQueue(app, delayMillis = 300L)
                         }
                     }
                 }
@@ -479,7 +480,7 @@ class TranscriptionJobService : JobService() {
         private const val PROGRESS_UPDATE_INTERVAL_MS = 500L
         // Keep only one native inference context alive, including across JobService restarts.
         private val executor = Executors.newSingleThreadExecutor()
-        private val queueExecutor = Executors.newSingleThreadExecutor()
+        private val queueExecutor = Executors.newSingleThreadScheduledExecutor()
 
         private fun isWebDavJob(id: Int) = id == WEBDAV_IMMEDIATE || id == WEBDAV_RECOVERY
 
@@ -634,13 +635,9 @@ class TranscriptionJobService : JobService() {
             }
         }
 
+        @Synchronized
         fun enqueue(context: Context, file: OutputFile) {
             val app = context.applicationContext
-            queueExecutor.execute { enqueueAutomatic(app, file) }
-        }
-
-        @Synchronized
-        private fun enqueueAutomatic(app: Context, file: OutputFile) {
             val prefs = Preferences(app)
             if (!prefs.transcriptionEnabled || !isUnlocked(app)) return
             if (file.uri.scheme == ContentResolver.SCHEME_FILE &&
@@ -667,7 +664,7 @@ class TranscriptionJobService : JobService() {
                     defaultManual = false,
                 ) { it }
                 if (created == null || created.sourceUri != uriString) return
-                scheduleLocalQueue(app)
+                requestLocalQueue(app)
             } catch (e: Exception) {
                 Log.w(TAG, "Could not schedule transcription (${e.javaClass.simpleName})")
             }
@@ -695,7 +692,8 @@ class TranscriptionJobService : JobService() {
             val createdIds = ArrayList<String>(files.size)
             try {
                 val prefs = Preferences(app)
-                val tasks = TranscriptionTaskStore(app).list()
+                val store = TranscriptionTaskStore(app)
+                val tasks = store.list()
                 val scheduler = app.getSystemService(JobScheduler::class.java)
                 val component = ComponentName(app, TranscriptionJobService::class.java)
                 val pendingJobs = scheduler.allPendingJobs
@@ -707,6 +705,10 @@ class TranscriptionJobService : JobService() {
                 pendingJobs.asSequence().filter { it.service == component }
                     .mapNotNull { it.extras.getString(TRANSCRIPTION_URI_EXTRA) }
                     .toCollection(activeUris)
+                val retries = tasks.asSequence()
+                    .filter { it.kind == TaskKind.LOCAL && it.status == TaskStatus.FAILED && it.sourceUri != null }
+                    .sortedBy { it.updatedAt }
+                    .associateBy { it.sourceUri }
                 for (file in files) {
                     try {
                         val uriString = file.uri.toString()
@@ -725,6 +727,19 @@ class TranscriptionJobService : JobService() {
                         if (!file.uri.toDocumentFile(app).exists()) {
                             failed++
                             continue
+                        }
+                        val previous = retries[uriString]
+                        if (previous?.jobId != null) {
+                            val chunks = readLocalCheckpointChunks(app, previous.jobId)
+                            val resumed = store.modifyExisting(previous.id) { current ->
+                                retryLocalTask(current, chunks, System.currentTimeMillis())
+                                    ?.copy(manual = true, sourcePath = file.path) ?: current
+                            }
+                            if (resumed?.status == TaskStatus.QUEUED) {
+                                createdIds.add(resumed.id)
+                                activeUris.add(uriString)
+                                continue
+                            }
                         }
                         val jobId = allocateLocalJobId(app, prefs, occupied)
                         occupied.add(jobId)
@@ -776,13 +791,13 @@ class TranscriptionJobService : JobService() {
             return ManualTranscriptionResult(queued, skipped, failed, false)
         }
 
-        internal fun requestLocalQueue(context: Context, excludeJobId: Int? = null) {
+        internal fun requestLocalQueue(context: Context, delayMillis: Long = 0L) {
             val app = context.applicationContext
-            queueExecutor.execute { scheduleLocalQueue(app, excludeJobId) }
+            queueExecutor.schedule({ scheduleLocalQueue(app) }, delayMillis, TimeUnit.MILLISECONDS)
         }
 
         @Synchronized
-        internal fun scheduleLocalQueue(context: Context, excludeJobId: Int? = null) {
+        internal fun scheduleLocalQueue(context: Context) {
             val app = context.applicationContext
             if (!isUnlocked(app)) return
             try {
@@ -790,21 +805,21 @@ class TranscriptionJobService : JobService() {
                 // UI requests and JobService completions can fill the same window from
                 // different processes. Replacing a running job would interrupt its inference.
                 RandomAccessFile(lockFile, "rw").use { file ->
-                    file.channel.lock().use { scheduleLocalJobs(app, excludeJobId) }
+                    file.channel.lock().use { scheduleLocalJobs(app) }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Could not update transcription queue (${e.javaClass.simpleName})")
             }
         }
 
-        private fun scheduleLocalJobs(app: Context, excludeJobId: Int?) {
+        private fun scheduleLocalJobs(app: Context) {
             try {
                 val scheduler = app.getSystemService(JobScheduler::class.java)
                 val component = ComponentName(app, TranscriptionJobService::class.java)
                 val pendingLocalIds = try {
                     scheduler.allPendingJobs.asSequence()
                         .filter {
-                            it.service == component && it.id >= 0 && it.id != excludeJobId
+                            it.service == component && it.id >= 0
                         }
                         .mapTo(mutableSetOf()) { it.id }
                 } catch (_: Exception) {
@@ -812,8 +827,23 @@ class TranscriptionJobService : JobService() {
                 }
                 val prefs = Preferences(app)
                 val store = TranscriptionTaskStore(app)
+                val tasks = store.list().map { task ->
+                    val id = task.jobId
+                    if (task.kind != TaskKind.LOCAL || task.status != TaskStatus.RUNNING ||
+                        id == null || id in pendingLocalIds
+                    ) {
+                        task
+                    } else {
+                        val chunks = readLocalCheckpointChunks(app, id)
+                        store.modifyExisting(task.id) { current ->
+                            if (current != task) current else requeueInterruptedLocalTask(
+                                current, chunks, System.currentTimeMillis(),
+                            )
+                        } ?: task
+                    }
+                }
                 val candidates = selectLocalTasksToSchedule(
-                    tasks = store.list(),
+                    tasks = tasks,
                     pendingLocalJobIds = pendingLocalIds,
                     maxSlots = MAX_PENDING_LOCAL_JOBS,
                     transcriptionEnabled = prefs.transcriptionEnabled,
@@ -861,7 +891,7 @@ class TranscriptionJobService : JobService() {
             )
             runCatching { scheduler.cancel(jobId) }
             transcriptionCheckpoint(app, jobId).delete()
-            scheduleLocalQueue(app, jobId)
+            requestLocalQueue(app, delayMillis = 300L)
         }
 
         @Synchronized
@@ -926,7 +956,7 @@ class TranscriptionJobService : JobService() {
             runCatching {
                 app.getSystemService(NotificationManager::class.java).cancel(TAG, jobId)
             }
-            scheduleLocalQueue(app, jobId)
+            requestLocalQueue(app, delayMillis = 300L)
             val result = store.get(taskId)
             return result != null && result.status != TaskStatus.FAILED
         }
