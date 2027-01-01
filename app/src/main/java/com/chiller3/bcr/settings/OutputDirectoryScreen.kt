@@ -10,6 +10,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,7 +40,9 @@ import com.chiller3.bcr.template.templateSyntaxColors
 import com.chiller3.bcr.ui.AppScreen
 import com.chiller3.bcr.ui.BetterSegmentedShapes
 import com.chiller3.bcr.ui.Preference
+import com.chiller3.bcr.ui.PreferenceCategory
 import com.chiller3.bcr.ui.PreferenceColumn
+import com.chiller3.bcr.ui.SwitchPreference
 import com.chiller3.bcr.ui.theme.AppTheme
 import com.chiller3.bcr.webdav.WebDavQueue
 import com.chiller3.bcr.webdav.WebDavSettings
@@ -56,6 +59,7 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
     val prefs = remember { Preferences(context) }
     val coroutineScope = rememberCoroutineScope()
     val webDavSaveFailed = stringResource(R.string.webdav_save_failed)
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var reloadPrefs by remember { mutableIntStateOf(0) }
     var outputDir by remember(reloadPrefs) { mutableStateOf(prefs.outputDirOrDefault) }
@@ -68,11 +72,37 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
     var webDavSettings by remember { mutableStateOf<WebDavSettings?>(null) }
     var webDavStatus by remember { mutableStateOf(WebDavStatus()) }
     var webDavLoaded by remember { mutableStateOf(false) }
+    var webDavSaving by remember { mutableStateOf(false) }
 
     fun updateWebDavState(settings: WebDavSettings?, summary: WebDavQueue.Summary) {
         webDavSettings = settings
         webDavStatus = summary.toWebDavStatus()
         webDavLoaded = true
+    }
+
+    suspend fun saveWebDavSettings(
+        enabled: Boolean,
+        address: String,
+        username: String,
+        password: String,
+    ): Boolean {
+        if (webDavSaving) return false
+        webDavSaving = true
+        try {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    webDavQueue.saveSettings(enabled, address, username, password)
+                    webDavQueue.readSettings() to webDavQueue.summary()
+                }
+            }
+            result.onSuccess { (settings, summary) -> updateWebDavState(settings, summary) }
+            if (result.isFailure) {
+                coroutineScope.launch { snackbarHostState.showSnackbar(webDavSaveFailed) }
+            }
+            return result.isSuccess
+        } finally {
+            webDavSaving = false
+        }
     }
 
     LaunchedEffect(webDavQueue, lifecycleOwner) {
@@ -104,22 +134,11 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
         onBack = onBack,
         onReset = {
             prefs.outputDir = null
-            prefs.filenameTemplate = null
             prefs.outputRetention = null
             reloadPrefs++
-
-            coroutineScope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        webDavQueue.saveSettings(false, "", "", "")
-                        webDavQueue.readSettings() to webDavQueue.summary()
-                    }
-                }
-                result.onSuccess { (settings, summary) ->
-                    updateWebDavState(settings, summary)
-                }
-            }
         },
+        resetLabel = stringResource(R.string.pref_reset_local_storage),
+        snackbarHostState = snackbarHostState,
     ) { params ->
         OutputDirectoryContent(
             outputDir = outputDir,
@@ -149,23 +168,17 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
                 reloadPrefs++
             },
             webDavLoaded = webDavLoaded,
-            webDavEnabled = webDavSettings?.enabled == true,
-            webDavAddress = webDavSettings?.address.orEmpty(),
-            webDavUsername = webDavSettings?.username.orEmpty(),
-            webDavPassword = webDavSettings?.password.orEmpty(),
+            webDavSaving = webDavSaving,
+            webDavSettings = webDavSettings,
             webDavStatus = webDavStatus,
-            onWebDavSave = { enabled, address, username, password ->
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        webDavQueue.saveSettings(enabled, address, username, password)
-                    }
-                }
-                if (result.isFailure) {
+            onWebDavSave = ::saveWebDavSettings,
+            onWebDavEnabledChange = { enabled ->
+                val settings = webDavSettings
+                if (settings != null && settings.enabled != enabled) {
                     coroutineScope.launch {
-                        params.snackbarHostState.showSnackbar(webDavSaveFailed)
+                        saveWebDavSettings(enabled, settings.address, settings.username, settings.password)
                     }
                 }
-                result.isSuccess
             },
             onWebDavRetry = {
                 coroutineScope.launch {
@@ -193,6 +206,8 @@ private fun WebDavQueue.Summary.toWebDavStatus() = WebDavStatus(
     blockedFile = this.blockedFile,
 )
 
+private enum class WebDavDialogMode { EDIT_DESTINATION, ENABLE_UPLOAD }
+
 @Composable
 private fun OutputDirectoryContent(
     outputDir: Uri,
@@ -205,12 +220,11 @@ private fun OutputDirectoryContent(
     onRetentionClick: (Retention) -> Unit,
     onRetentionReset: () -> Unit,
     webDavLoaded: Boolean = true,
-    webDavEnabled: Boolean = false,
-    webDavAddress: String = "",
-    webDavUsername: String = "",
-    webDavPassword: String = "",
+    webDavSaving: Boolean = false,
+    webDavSettings: WebDavSettings? = null,
     webDavStatus: WebDavStatus = WebDavStatus(),
     onWebDavSave: suspend (Boolean, String, String, String) -> Boolean = { _, _, _, _ -> true },
+    onWebDavEnabledChange: (Boolean) -> Unit = {},
     onWebDavRetry: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(),
 ) {
@@ -223,26 +237,33 @@ private fun OutputDirectoryContent(
 
     var showTemplateDialog by rememberSaveable { mutableStateOf(false) }
     var showRetentionDialog by rememberSaveable { mutableStateOf(false) }
-    var showWebDavDialog by rememberSaveable { mutableStateOf(false) }
+    var webDavDialogMode by rememberSaveable { mutableStateOf<WebDavDialogMode?>(null) }
+    val webDavAddress = webDavSettings?.address.orEmpty()
+    val webDavEnabled = webDavSettings?.enabled == true
+    val canEditWebDav = webDavLoaded && !webDavSaving
 
     PreferenceColumn(contentPadding = contentPadding) {
+        item(key = "filename_template") {
+            Preference(
+                onClick = { showTemplateDialog = true },
+                onLongClick = onTemplateReset,
+                shapes = BetterSegmentedShapes.single(),
+                title = { Text(text = stringResource(R.string.pref_filename_template_name)) },
+                summary = { Text(text = templateFormatted) },
+            )
+        }
+
+        item(key = "local_storage_section") {
+            PreferenceCategory(title = { Text(text = stringResource(R.string.pref_local_storage)) })
+        }
+
         item(key = "output_dir") {
             Preference(
                 onClick = onOutputDirClick,
                 onLongClick = onOutputDirReset,
                 shapes = BetterSegmentedShapes.top(),
-                title = { Text(text = stringResource(R.string.pref_output_dir_name)) },
+                title = { Text(text = stringResource(R.string.pref_local_directory)) },
                 summary = { Text(text = outputDirFormatted) },
-            )
-        }
-
-        item(key = "filename_template") {
-            Preference(
-                onClick = { showTemplateDialog = true },
-                onLongClick = onTemplateReset,
-                shapes = BetterSegmentedShapes.middle(),
-                title = { Text(text = stringResource(R.string.pref_filename_template_name)) },
-                summary = { Text(text = templateFormatted) },
             )
         }
 
@@ -251,40 +272,60 @@ private fun OutputDirectoryContent(
                 onClick = { showRetentionDialog = true },
                 onLongClick = onRetentionReset,
                 enabled = retentionSupported,
-                shapes = BetterSegmentedShapes.middle(),
+                shapes = BetterSegmentedShapes.bottom(),
                 title = { Text(text = stringResource(R.string.pref_file_retention_name)) },
                 summary = { Text(text = retentionSummary) },
             )
         }
 
-        item(key = "webdav") {
-            Preference(
-                onClick = { showWebDavDialog = true },
-                enabled = webDavLoaded,
-                shapes = BetterSegmentedShapes.bottom(),
-                title = { Text(text = stringResource(R.string.pref_webdav_name)) },
-                summary = {
-                    Text(text = if (webDavEnabled) {
-                        webDavAddress
+        item(key = "webdav_section") {
+            PreferenceCategory(title = { Text(text = stringResource(R.string.pref_webdav_name)) })
+        }
+
+        item(key = "webdav_enabled") {
+            SwitchPreference(
+                checked = webDavEnabled,
+                onCheckedChange = { enabled ->
+                    if (enabled && webDavAddress.isEmpty()) {
+                        webDavDialogMode = WebDavDialogMode.ENABLE_UPLOAD
                     } else {
-                        stringResource(R.string.pref_webdav_summary_off)
+                        onWebDavEnabledChange(enabled)
+                    }
+                },
+                enabled = canEditWebDav,
+                shapes = BetterSegmentedShapes.top(),
+                title = { Text(text = stringResource(R.string.webdav_enabled)) },
+            )
+        }
+
+        item(key = "webdav_destination") {
+            Preference(
+                onClick = { webDavDialogMode = WebDavDialogMode.EDIT_DESTINATION },
+                enabled = canEditWebDav,
+                shapes = BetterSegmentedShapes.bottom(),
+                title = { Text(text = stringResource(R.string.webdav_destination)) },
+                summary = {
+                    Text(text = webDavAddress.ifEmpty {
+                        stringResource(R.string.webdav_destination_unset)
                     })
                 },
             )
         }
     }
 
-    if (showWebDavDialog && webDavLoaded) {
+    val dialogMode = webDavDialogMode
+    if (dialogMode != null && webDavLoaded) {
         WebDavSettingsDialog(
             initialEnabled = webDavEnabled,
+            enableOnSave = dialogMode == WebDavDialogMode.ENABLE_UPLOAD,
             initialAddress = webDavAddress,
-            initialUsername = webDavUsername,
-            initialPassword = webDavPassword,
+            initialUsername = webDavSettings?.username.orEmpty(),
+            initialPassword = webDavSettings?.password.orEmpty(),
             status = webDavStatus,
             onSave = onWebDavSave,
             onRetry = onWebDavRetry,
             onDismiss = {
-                showWebDavDialog = false
+                webDavDialogMode = null
             },
         )
     }

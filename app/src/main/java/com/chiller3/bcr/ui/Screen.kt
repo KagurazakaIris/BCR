@@ -44,6 +44,7 @@ fun AppScreen(
     title: @Composable () -> Unit,
     onBack: (() -> Unit)? = null,
     onReset: (() -> Unit)? = null,
+    resetLabel: String? = null,
     actions: @Composable () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     content: @Composable (AppScreenParams) -> Unit,
@@ -103,7 +104,9 @@ fun AppScreen(
                             ),
                         ) {
                             DropdownMenuItem(
-                                text = { Text(text = stringResource(R.string.reset_to_defaults)) },
+                                text = {
+                                    Text(text = resetLabel ?: stringResource(R.string.reset_to_defaults))
+                                },
                                 onClick = {
                                     onClick()
                                     showMenu = false

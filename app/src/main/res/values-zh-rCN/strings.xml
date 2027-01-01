@@ -206,13 +206,16 @@
     <string name="record_rule_initial_state_paused_summary">初始状态：暂停，直至手动恢复</string>
 
     <!-- Output directory settings -->
+    <string name="pref_local_storage">本地存储</string>
+    <string name="pref_local_directory">本地保存目录</string>
+    <string name="pref_reset_local_storage">重置本地存储设置</string>
     <string name="pref_filename_template_name">文件名模板</string>
-    <string name="pref_file_retention_name">文件保留策略</string>
-    <string name="retention_keep_all">永久保存</string>
+    <string name="pref_file_retention_name">本地录音保留</string>
+    <string name="retention_keep_all">不自动清理</string>
     <plurals name="retention_days">
         <item quantity="other">保留 %d 天</item>
     </plurals>
-    <string name="retention_unusable">文件保留功能已禁用，因为当前文件名模板与不兼容此特征</string>
+    <string name="retention_unusable">当前文件名模板不支持本地自动清理</string>
 
     <!-- Output format settings -->
     <string name="pref_format_param_desc_compression_level">压缩级别</string>
@@ -237,7 +240,7 @@
 
     <!-- File retention dialog -->
     <string name="file_retention_dialog_title">@string/pref_file_retention_name</string>
-    <string name="file_retention_dialog_message">请输入保留录音天数。</string>
+    <string name="file_retention_dialog_message">请输入本地录音保留天数。</string>
     <string name="file_retention_error_too_large">超过最大值，请减小保留天数</string>
 
     <!-- Format parameter dialog -->
@@ -320,9 +323,11 @@
     <string name="contact_picker_not_found">Android 系统联系人选择器不可用</string>
 
     <!-- WebDAV settings -->
-    <string name="pref_webdav_name">WebDAV</string>
-    <string name="pref_webdav_summary_off">已关闭</string>
-    <string name="webdav_enabled">将录音上传到 WebDAV</string>
+    <string name="pref_webdav_name">WebDAV 上传</string>
+    <string name="webdav_enabled">自动上传新录音</string>
+    <string name="webdav_destination">WebDAV 上传目录</string>
+    <string name="webdav_destination_unset">未设置</string>
+    <string name="webdav_save_and_enable">保存并开启上传</string>
     <string name="webdav_address_label">目录 URL</string>
     <string name="webdav_username_label">用户名（可选）</string>
     <string name="webdav_password_label">密码（可选）</string>

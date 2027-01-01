@@ -25,7 +25,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,7 +33,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +69,7 @@ private data class WebDavTestResult(val input: WebDavTestInput, val error: IOExc
 @Composable
 internal fun WebDavSettingsDialog(
     initialEnabled: Boolean,
+    enableOnSave: Boolean,
     initialAddress: String,
     initialUsername: String,
     initialPassword: String,
@@ -79,7 +78,7 @@ internal fun WebDavSettingsDialog(
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var enabled by rememberSaveable { mutableStateOf(initialEnabled) }
+    val enabled = initialEnabled || enableOnSave
     var saving by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -120,28 +119,12 @@ internal fun WebDavSettingsDialog(
     }
 
     AlertDialog(
-        title = { Text(text = stringResource(R.string.pref_webdav_name)) },
+        title = { Text(text = stringResource(R.string.webdav_destination)) },
         text = {
             WebDavDialogBody(snackbarHostState) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.webdav_enabled),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = { enabled = it },
-                        enabled = !busy,
-                    )
-                }
-
                 OutlinedTextField(
                     state = addressState,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     label = { Text(text = stringResource(R.string.webdav_address_label)) },
                     enabled = !busy,
                     isError = addressError != null,
@@ -228,7 +211,7 @@ internal fun WebDavSettingsDialog(
                 }
 
                 if (sameDestination) {
-                    val canRetry = enabled && initialEnabled &&
+                    val canRetry = initialEnabled &&
                             password == initialPassword && status.pending > 0
                     WebDavQueueStatus(
                         status = status,
@@ -253,7 +236,11 @@ internal fun WebDavSettingsDialog(
                 },
                 enabled = !busy && addressError == null && !usernameError,
             ) {
-                Text(text = stringResource(android.R.string.ok))
+                Text(text = stringResource(if (enableOnSave) {
+                    R.string.webdav_save_and_enable
+                } else {
+                    android.R.string.ok
+                }))
             }
         },
         dismissButton = {
