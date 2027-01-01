@@ -344,6 +344,7 @@
     <string name="webdav_status_error_verification">Remote file verification failed</string>
     <string name="webdav_status_error_tls">TLS connection verification failed</string>
     <string name="webdav_status_error_local">Local file error</string>
+    <string name="webdav_status_transcription_model">Waiting for the selected transcription model</string>
     <string name="webdav_status_error_http">Server returned HTTP %s</string>
     <string name="webdav_status_error_unknown">WebDAV upload failed</string>
     <string name="webdav_retry">Retry</string>

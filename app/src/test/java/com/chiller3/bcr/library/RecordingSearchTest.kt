@@ -41,6 +41,22 @@ class RecordingSearchTest {
     }
 
     @Test
+    fun matchesInternationalNumberWithoutChangingDisplayNumber() {
+        val info = requireNotNull(parseRecordingCallInfo(
+            """{"calls":[{"phone_number_formatted":"(555) 123-4567",
+                "phone_number_e164":"+15551234567"},
+                {"phone_number":"+442079460123"}]}""",
+        ))
+        assertEquals("(555) 123-4567", info.phoneNumber)
+        assertTrue(parseRecordingSearchQuery("+15551234567")
+            .unmatchedTokens(info.searchPhoneNumbers).isEmpty())
+        assertTrue(parseRecordingSearchQuery("+442079460123")
+            .unmatchedTokens(info.searchPhoneNumbers).isEmpty())
+        assertFalse(parseRecordingSearchQuery("+445551234567")
+            .unmatchedTokens(info.searchPhoneNumbers).isEmpty())
+    }
+
+    @Test
     fun multiKeywordAndCanSpanPhoneAndTranscript() {
         val phone = "555-1234"
         val transcript = "Project Alpha meeting notes"
@@ -50,7 +66,7 @@ class RecordingSearchTest {
         assertFalse(matchesRecordingSearch(phone, transcript, "555 beta"))
         assertFalse(matchesRecordingSearch(phone, null, "555 alpha"))
 
-        val remaining = parseRecordingSearchQuery("555 alpha").unmatchedTokens(phone)
+        val remaining = parseRecordingSearchQuery("555 alpha").unmatchedTokens(listOf(phone))
         assertEquals(listOf("alpha"), remaining.map { it.text })
     }
 

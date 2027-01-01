@@ -18,15 +18,15 @@ internal data class RecordingSearchQuery(
     val isEmpty: Boolean
         get() = tokens.isEmpty()
 
-    fun unmatchedTokens(phoneNumber: String?): List<RecordingSearchToken> {
+    fun unmatchedTokens(phoneNumbers: List<String>): List<RecordingSearchToken> {
         if (tokens.isEmpty()) return emptyList()
-        val phoneDigits = phoneDigitsOnly(phoneNumber) ?: return tokens
-        return tokens.filterNot { tokenMatchesPhone(it, phoneDigits) }
+        val phoneDigits = phoneNumbers.mapNotNull(::phoneDigitsOnly)
+        return tokens.filterNot { token -> phoneDigits.any { tokenMatchesPhone(token, it) } }
     }
 
     fun matches(phoneNumber: String?, transcriptText: String?): Boolean {
         if (tokens.isEmpty()) return true
-        val remaining = unmatchedTokens(phoneNumber)
+        val remaining = unmatchedTokens(listOfNotNull(phoneNumber))
         if (remaining.isEmpty()) return true
         val transcript = normalizeSearchText(transcriptText.orEmpty())
         return remaining.all { transcript.contains(it.text) }

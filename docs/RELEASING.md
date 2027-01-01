@@ -22,7 +22,7 @@ Configure these Actions secrets through GitHub's secure settings, never in track
 ## Prepare and tag
 
 1. Review the intended commit on `master`, release workflow, dependency changes, changelog, public certificates, and migration notes. Preserve Andrew Gunnerson/chenxiaolong attribution, GPL-3.0-only, historical changelog links, and applicable third-party notices. Do not add license restrictions or imply upstream endorsement.
-2. With Java 21 and Android SDK 37 (Build Tools 37.0.0), run:
+2. Install the toolchain listed under [Building from source](../README.md#building-from-source), including Java 21, the Android SDK, NDK, CMake, and the Rust Android targets. Then run:
 
    ```bash
    ./gradlew build zipDebug -x assembleRelease

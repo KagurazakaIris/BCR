@@ -422,7 +422,12 @@ The maintainer's public GPG key is [`.github/keys/maintainer.asc`](./.github/key
 
 ## Building from source
 
-BCR can be built using Android Studio or the Gradle command line. Use Java 21 and Android SDK 37 (Build Tools 37.0.0), with Git history and tags available.
+BCR can be built using Android Studio or the Gradle command line, with Git history and tags available. Install Java 21, Android SDK 37 (Build Tools 37.0.0), NDK `28.2.13676358`, and CMake `3.31.6`. Install the stable Rust toolchain with both native transcription targets and make its `cargo` executable available on `PATH`:
+
+```bash
+rustup toolchain install stable --profile minimal --target aarch64-linux-android,x86_64-linux-android
+rustup default stable
+```
 
 Obtain the source for v4.2 from its immutable release tag:
 

@@ -24,6 +24,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.chiller3.bcr.Preferences
 import com.chiller3.bcr.R
 import com.chiller3.bcr.extension.DOCUMENTSUI_AUTHORITY
@@ -41,12 +44,15 @@ import com.chiller3.bcr.ui.theme.AppTheme
 import com.chiller3.bcr.webdav.WebDavQueue
 import com.chiller3.bcr.webdav.WebDavSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 fun OutputDirectoryScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { Preferences(context) }
     val coroutineScope = rememberCoroutineScope()
     val webDavSaveFailed = stringResource(R.string.webdav_save_failed)
@@ -69,13 +75,20 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
         webDavLoaded = true
     }
 
-    LaunchedEffect(webDavQueue) {
-        WebDavQueue.changes.collect {
-            val (settings, summary) = withContext(Dispatchers.IO) {
-                runCatching { webDavQueue.readSettings() to webDavQueue.summary() }
-                    .getOrElse { null to WebDavQueue.Summary(0, 0, 0, "local") }
+    LaunchedEffect(webDavQueue, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            WebDavQueue.changes.collectLatest {
+                while (true) {
+                    val (settings, summary) = withContext(Dispatchers.IO) {
+                        runCatching { webDavQueue.readSettings() to webDavQueue.summary() }
+                            .getOrElse { null to WebDavQueue.Summary(0, 0, 0, "local") }
+                    }
+                    updateWebDavState(settings, summary)
+                    // Transcription updates the queue from another process.
+                    if (summary.pending == 0) break
+                    delay(2_000)
+                }
             }
-            updateWebDavState(settings, summary)
         }
     }
 

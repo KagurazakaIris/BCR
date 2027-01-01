@@ -335,6 +335,7 @@
     <string name="webdav_status_error_verification">远端文件校验失败</string>
     <string name="webdav_status_error_tls">TLS 连接验证失败</string>
     <string name="webdav_status_error_local">本地文件错误</string>
+    <string name="webdav_status_transcription_model">等待所选转写模型就绪</string>
     <string name="webdav_status_error_http">服务器返回 HTTP %s</string>
     <string name="webdav_status_error_unknown">WebDAV 上传失败</string>
     <string name="webdav_retry">重试</string>

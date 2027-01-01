@@ -61,26 +61,27 @@ class TranscriptionJobService : JobService() {
         val webDav = isWebDavJob(params.jobId)
         executor.execute {
             var retry = false
-            val model = TranscriptionModel.selected(this)
-            val gate = when {
-                model.engine == TranscriptionEngine.QWEN -> qwenGate
-                webDav -> webDavGate
-                else -> tinyAsrGate
-            }
-            gate.acquireUninterruptibly()
+            if (webDav) webDavGate.acquireUninterruptibly()
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                if (!cancelled.get()) {
-                    val tinyAsrThreads = if (model.engine == TranscriptionEngine.TINYASR) {
-                        TINYASR_THREADS_PER_JOB
-                    } else {
-                        0
+                val model = TranscriptionModel.selected(this)
+                val gate = if (model.engine == TranscriptionEngine.QWEN) qwenGate else tinyAsrGate
+                gate.acquireUninterruptibly()
+                try {
+                    if (!cancelled.get()) {
+                        val tinyAsrThreads = if (model.engine == TranscriptionEngine.TINYASR) {
+                            TINYASR_THREADS_PER_JOB
+                        } else {
+                            0
+                        }
+                        if (webDav) {
+                            transcribeWebDav(cancelled::get, model, tinyAsrThreads)
+                        } else {
+                            transcribe(params, cancelled::get, model, tinyAsrThreads)
+                        }
                     }
-                    if (webDav) {
-                        retry = transcribeWebDav(cancelled::get, model, tinyAsrThreads)
-                    } else {
-                        transcribe(params, cancelled::get, model, tinyAsrThreads)
-                    }
+                } finally {
+                    gate.release()
                 }
             } catch (_: InterruptedIOException) {
                 // The scheduler can stop us between chunks. The checkpoint stays available,
@@ -112,7 +113,7 @@ class TranscriptionJobService : JobService() {
                     notifyResult(params.jobId, null)
                 }
             } finally {
-                gate.release()
+                if (webDav) webDavGate.release()
                 if (!webDav &&
                     TranscriptionTasks.get(this, localTaskId(params.jobId))?.status == TaskStatus.CANCELLED
                 ) {
@@ -267,11 +268,12 @@ class TranscriptionJobService : JobService() {
         stopped: () -> Boolean,
         model: SelectedTranscriptionModel,
         tinyAsrThreads: Int,
-    ): Boolean {
-        if (!TranscriptionModel.isTranscriptionEnabled(this)) return false
+    ) {
+        if (!TranscriptionModel.isTranscriptionEnabled(this)) return
         val queue = WebDavQueue(this)
-        if (!queue.hasPendingTranscription()) return false
-        val directory = TranscriptionModel.installedDirectory(this, model) ?: return true
+        if (!queue.hasPendingTranscription()) return
+        // Installation or selecting an installed model schedules the queue again.
+        val directory = TranscriptionModel.installedDirectory(this, model) ?: return
         queue.prepareTranscripts(
             stopped = { stopped() || !TranscriptionModel.isTranscriptionEnabled(this) },
             transcribe = { taskId, uri, checkpoint, checkStopped ->
@@ -286,7 +288,6 @@ class TranscriptionJobService : JobService() {
                 )
             },
         )
-        return false
     }
 
     private fun transcribeRecording(

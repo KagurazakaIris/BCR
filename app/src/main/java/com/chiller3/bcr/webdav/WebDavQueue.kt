@@ -17,6 +17,7 @@ import com.chiller3.bcr.transcription.TaskKind
 import com.chiller3.bcr.transcription.TaskStage
 import com.chiller3.bcr.transcription.TaskStatus
 import com.chiller3.bcr.transcription.TranscriptionJobService
+import com.chiller3.bcr.transcription.TranscriptionModel
 import com.chiller3.bcr.transcription.TranscriptionOutput
 import com.chiller3.bcr.transcription.TranscriptionTasks
 import com.chiller3.bcr.transcription.isActive
@@ -183,15 +184,19 @@ internal class WebDavQueue(context: Context) {
         val manifests = entries.associateWith(::manifest)
         val current = entries.filter { destination != null && manifests[it]?.destination == destination }
         val errors = current.mapNotNull {
-            AtomicFile(File(it, ERROR)).readOrNull()?.let { text ->
+            runCatching { File(it, ERROR).readText() }.getOrNull()?.let { text ->
                 runCatching { Json.decodeFromString<Blocked>(text) }.getOrElse { Blocked("local", null) }
             }
         }
         val unreadable = manifests.values.count { it == null }
         val error = errors.firstOrNull()
+        val missingModel = TranscriptionModel.isTranscriptionEnabled(app) &&
+            current.any { manifests[it]?.transcriptionRequired != false } &&
+            !TranscriptionModel.isReady(app)
         Summary(current.size + unreadable, errors.size + unreadable,
             entries.size - current.size - unreadable,
-            error?.reason ?: "local".takeIf { unreadable != 0 }, error?.remoteName)
+            error?.reason ?: "local".takeIf { unreadable != 0 }
+                ?: "transcription_model".takeIf { missingModel }, error?.remoteName)
     }
 
     fun retry() {
@@ -207,7 +212,9 @@ internal class WebDavQueue(context: Context) {
     fun schedule(force: Boolean = false) {
         try {
             if (!unlocked) return
-            if (Preferences(app).transcriptionEnabled && hasPendingTranscription()) {
+            if (TranscriptionModel.isTranscriptionEnabled(app) && hasPendingTranscription() &&
+                TranscriptionModel.isReady(app)
+            ) {
                 TranscriptionJobService.scheduleWebDav(app)
             }
             if (synchronized(lock) { !routing.readOrNull().isNullOrEmpty() } && entries().isNotEmpty()) {

@@ -239,6 +239,7 @@ private fun webDavErrorText(error: String): String = when {
     error == "tls" -> stringResource(R.string.webdav_status_error_tls)
     error == "local" -> stringResource(R.string.webdav_status_error_local)
     error == "transcription" -> stringResource(R.string.transcription_failed)
+    error == "transcription_model" -> stringResource(R.string.webdav_status_transcription_model)
     error.startsWith("http:") && error.length > "http:".length ->
         stringResource(R.string.webdav_status_error_http, error.removePrefix("http:"))
     else -> stringResource(R.string.webdav_status_error_unknown)

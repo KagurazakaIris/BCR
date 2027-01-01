@@ -206,6 +206,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
         prefs.transcriptionEngine = engine
         reloadPrefs++
         refreshTranscription()
+        WebDavQueue(context).schedule()
         if (engine == TranscriptionEngine.TINYASR || prefs.transcriptionEnabled) {
             maybePromptDownload(engine, language, enableOnConfirm = false)
         }
@@ -226,6 +227,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 prefs.tinyAsrLanguage = code
                 reloadPrefs++
                 refreshTranscription()
+                WebDavQueue(context).schedule()
                 maybePromptDownload(TranscriptionEngine.TINYASR, code, enableOnConfirm = false)
             }
         }

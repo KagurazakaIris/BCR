@@ -31,6 +31,7 @@ internal data class RecordingCallInfo(
     val durationSeconds: Double? = null,
     val format: String? = null,
     val simSlot: Int? = null,
+    val searchPhoneNumbers: List<String> = emptyList(),
 )
 
 private const val MAX_JSON_DEPTH = 64
@@ -74,6 +75,14 @@ internal fun parseRecordingCallInfo(raw: String): RecordingCallInfo? {
 
     val phoneNumber = callObjects.firstNotNullOfOrNull { it.stringValue("phone_number_formatted") }
         ?: callObjects.firstNotNullOfOrNull { it.stringValue("phone_number") }
+        ?: callObjects.firstNotNullOfOrNull { it.stringValue("phone_number_e164") }
+    val searchPhoneNumbers = callObjects.flatMap { call ->
+        listOfNotNull(
+            call.stringValue("phone_number_formatted"),
+            call.stringValue("phone_number"),
+            call.stringValue("phone_number_e164"),
+        )
+    }.distinct()
 
     val output = root["output"] as? JsonObject
     val recording = output?.get("recording") as? JsonObject
@@ -96,6 +105,7 @@ internal fun parseRecordingCallInfo(raw: String): RecordingCallInfo? {
         durationSeconds = durationSeconds,
         format = format,
         simSlot = simSlot,
+        searchPhoneNumbers = searchPhoneNumbers,
     )
 }
 

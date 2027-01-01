@@ -261,8 +261,7 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
         query: RecordingSearchQuery,
         recording: LibraryRecording,
     ): Boolean {
-        val phoneNumber = recording.callInfo?.phoneNumber
-        val remainingTokens = query.unmatchedTokens(phoneNumber)
+        val remainingTokens = query.unmatchedTokens(recording.callInfo?.searchPhoneNumbers.orEmpty())
         if (remainingTokens.isEmpty()) return true
         val transcriptUri = recording.transcriptUri ?: return false
         val matcher = TranscriptSearchMatcher(remainingTokens.map { it.text })
@@ -284,7 +283,6 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
             return
         }
         if (updated != oldRecording) {
-            val transcriptChanged = updated.transcriptUri != oldRecording.transcriptUri
             _details.update { details ->
                 if (details?.recording?.uri == updated.uri) {
                     details.copy(recording = updated)
@@ -292,10 +290,9 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
                     details
                 }
             }
-            if (transcriptChanged) {
-                loadTranscript(updated)
-            }
         }
+        // A document provider can overwrite the transcript while retaining its URI.
+        loadTranscript(updated)
     }
 
     fun openRecording(recording: LibraryRecording) {
