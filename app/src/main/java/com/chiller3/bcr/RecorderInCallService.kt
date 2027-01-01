@@ -17,6 +17,7 @@ import android.util.Log
 import androidx.annotation.StringRes
 import com.chiller3.bcr.extension.threadIdCompat
 import com.chiller3.bcr.output.OutputFile
+import com.chiller3.bcr.transcription.TranscriptionJobService
 import kotlin.random.Random
 
 class RecorderInCallService : InCallService(), RecorderThread.OnRecordingCompletedListener {
@@ -481,6 +482,7 @@ class RecorderInCallService : InCallService(), RecorderThread.OnRecordingComplet
             when (status) {
                 RecorderThread.Status.Succeeded -> {
                     notifications.notifyRecordingSuccess(file!!, additionalFiles)
+                    TranscriptionJobService.enqueue(this, file)
                 }
                 is RecorderThread.Status.Failed -> {
                     val message = buildString {

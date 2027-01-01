@@ -33,7 +33,7 @@ The first published fork release is **v4.1**, with a dedicated APK signing key. 
 * Auto-record rules
 * Quick settings toggle
 * No persistent notification unless a recording is in progress
-* No network access permission
+* Optional offline call transcription with Qwen3-ASR-0.6B
 * Supports both Magisk and KernelSU
 
 ## Non-features
@@ -131,7 +131,10 @@ Note that the output directory is not available before the device is unlocked fo
 * `VIBRATE` (**automatically granted at install time**)
   * If vibration is enabled for BCR's notifications in Android's settings, BCR will perform the vibration. Android itself does not respect the vibration option when a phone call is active.
 
-Note that `INTERNET` is _not_ in the list. BCR does not and will never access the network. BCR will never communicate with other apps either, except if the user explicitly taps on the `Open` or `Share` buttons in the notification shown when a recording completes. In that scenario, the target app is granted access to that single recording only.
+* `INTERNET` (**automatically granted at install time**)
+  * Used to download the optional offline transcription model after confirmation. Transcription runs on the device; BCR does not upload recordings or transcripts.
+
+BCR grants another app access to a recording or transcript only when you open or share that file.
 
 ## Call redirection
 
@@ -183,6 +186,12 @@ BCR supports customizing the template used for determining the output filenames 
 The filename template supports specifying subdirectories using the `/` character. Slashes are allowed anywhere inside the filename template, including `{date}` (eg. `{date:yyyy/MM/dd}`). However, any slashes that appear after expanding other variables will be replaced with underscores. For example, if the caller ID for a call is `First/Last`, then `{caller_name}` is expanded to `First_Last`.
 
 Note that due to Android Storage Access Framework's poor performance, using subdirectories may significantly slow down the saving of the recording on some devices. On Android builds with a good SAF implementation, this may only be a few seconds. On the OEM Android build with the worst known SAF implementation, this could take several minutes. The delay is proportional to the number of files in the output directory.
+
+## Offline transcription
+
+Offline transcription is off by default. To enable it, confirm the approximately 1.88 GB download from the [official Qwen Hugging Face repository](https://huggingface.co/Qwen/Qwen3-ASR-0.6B). The download waits for an unmetered connection and uses up to about 3.8 GB of storage during installation. Transcription requires an arm64 or x86-64 device with at least 5 GiB of RAM reported by Android.
+
+After the model is ready, BCR transcribes newly saved recordings in the background and saves a UTF-8 `*.transcript.txt` file next to each recording. Recordings made before the first device unlock are eligible after they migrate to the output directory. The job may be delayed while the battery is low, and processing on the CPU can take longer than the call itself. Turning transcription off cancels queued work and keeps the verified model for later use.
 
 ## Metadata file
 

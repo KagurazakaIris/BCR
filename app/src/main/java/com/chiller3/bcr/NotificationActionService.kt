@@ -16,6 +16,8 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.content.IntentCompat
 import com.chiller3.bcr.output.OutputFile
+import com.chiller3.bcr.transcription.TranscriptionJobService
+import com.chiller3.bcr.transcription.TranscriptionOutput
 
 class NotificationActionService : Service() {
     companion object {
@@ -72,7 +74,19 @@ class NotificationActionService : Service() {
 
                             Log.d(TAG, "Deleting: ${file.redacted}")
                             try {
-                                documentFile.delete()
+                                val transcript = if (file.mimeType.startsWith("audio/")) {
+                                    try {
+                                        TranscriptionOutput.forRecording(this, file.uri, file.path)
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                } else {
+                                    null
+                                }
+                                if (documentFile.delete() && file.mimeType.startsWith("audio/")) {
+                                    TranscriptionJobService.cancelPending(this, file.uri)
+                                    transcript?.delete()
+                                }
                             } catch (e: Exception) {
                                 Log.w(TAG, "Failed to delete ${file.redacted}", e)
                             }

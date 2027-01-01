@@ -19,6 +19,7 @@ import com.chiller3.bcr.format.Format
 import com.chiller3.bcr.output.OutputDirUtils
 import com.chiller3.bcr.output.OutputFile
 import com.chiller3.bcr.output.OutputFilenameGenerator
+import com.chiller3.bcr.transcription.TranscriptionJobService
 import java.io.File
 
 class DirectBootMigrationService : Service() {
@@ -242,6 +243,7 @@ class DirectBootMigrationService : Service() {
     private fun onSuccess(file: OutputFile, additionalFiles: List<OutputFile>) {
         handler.post {
             notifications.notifyRecordingSuccess(file, additionalFiles)
+            TranscriptionJobService.enqueue(this, file)
         }
     }
 

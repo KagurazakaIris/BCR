@@ -122,6 +122,7 @@ android {
 
     compileSdk = 37
     buildToolsVersion = "37.0.0"
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "io.github.kagurazakairis.bcr"
@@ -138,6 +139,19 @@ android {
         buildConfigField("String", "PROVIDER_AUTHORITY",
             "APPLICATION_ID + \".provider\"")
         resValue("string", "provider_authority", "$applicationId.provider")
+
+        ndk {
+            // arm64-v8a is the production transcription target; x86_64 is for
+            // emulator/host smoke testing. The 32-bit ABIs get a tiny stub so
+            // APKs remain installable on devices that cannot run transcription.
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
     }
     androidResources {
         generateLocaleConfig = true

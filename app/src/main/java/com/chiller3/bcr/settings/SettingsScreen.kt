@@ -6,15 +6,23 @@
 package com.chiller3.bcr.settings
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.text.format.Formatter
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,7 +35,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.chiller3.bcr.BuildConfig
@@ -45,6 +56,8 @@ import com.chiller3.bcr.format.RangedParamInfo
 import com.chiller3.bcr.output.DaysRetention
 import com.chiller3.bcr.output.Retention
 import com.chiller3.bcr.rule.RecordRulesActivity
+import com.chiller3.bcr.transcription.TranscriptionModel
+import com.chiller3.bcr.transcription.TranscriptionJobService
 import com.chiller3.bcr.ui.AppScreen
 import com.chiller3.bcr.ui.BetterSegmentedShapes
 import com.chiller3.bcr.ui.Preference
@@ -54,6 +67,42 @@ import com.chiller3.bcr.ui.PreferenceGap
 import com.chiller3.bcr.ui.PreferencesChangedEffect
 import com.chiller3.bcr.ui.SwitchPreference
 import com.chiller3.bcr.ui.theme.AppTheme
+import kotlinx.coroutines.delay
+
+private const val TAG = "SettingsScreen"
+
+private data class TranscriptionUiState(
+    val supported: Boolean,
+    val ready: Boolean,
+    val downloading: Boolean,
+    val progress: Int?,
+)
+
+private fun readTranscriptionState(context: Context): TranscriptionUiState {
+    if (!TranscriptionModel.isSupported(context)) {
+        return TranscriptionUiState(
+            supported = false,
+            ready = false,
+            downloading = false,
+            progress = null,
+        )
+    }
+
+    val ready = TranscriptionModel.isReady(context)
+    val downloading = !ready && TranscriptionModel.downloadId(context) != null
+    val progress = if (downloading) {
+        TranscriptionModel.downloadProgress(context)?.coerceIn(0, 100)
+    } else {
+        null
+    }
+
+    return TranscriptionUiState(
+        supported = true,
+        ready = ready,
+        downloading = downloading,
+        progress = progress,
+    )
+}
 
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
@@ -76,6 +125,47 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val showLauncherIcon = remember(reloadPrefs) { prefs.showLauncherIcon }
     val isDebugMode = remember(reloadPrefs) { prefs.isDebugMode }
     val forceDirectBoot = remember(reloadPrefs) { prefs.forceDirectBoot }
+    val transcriptionEnabled = remember(reloadPrefs) { prefs.transcriptionEnabled }
+
+    var transcriptionState by remember { mutableStateOf(readTranscriptionState(context)) }
+    var showTranscriptionConsent by rememberSaveable { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var transcriptionResumed by remember {
+        mutableStateOf(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+        )
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> transcriptionResumed = true
+                Lifecycle.Event.ON_PAUSE -> transcriptionResumed = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun refreshTranscription() {
+        if (transcriptionState.supported) {
+            TranscriptionModel.refresh(context)
+        }
+        transcriptionState = readTranscriptionState(context)
+    }
+
+    LaunchedEffect(transcriptionResumed, transcriptionEnabled, transcriptionState.downloading) {
+        if (transcriptionResumed && transcriptionState.supported) {
+            refreshTranscription()
+            while (transcriptionState.downloading) {
+                delay(500)
+                refreshTranscription()
+            }
+        }
+    }
 
     val requestPermissionRequired = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -119,6 +209,10 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                     SettingsAlert.DocumentsUINotFound -> resources.getString(
                         R.string.documentsui_not_found,
                     )
+                    is SettingsAlert.TranscriptionDownloadFailed -> resources.getString(
+                        R.string.alert_transcription_download_failed,
+                        alert.error,
+                    )
                 }
 
                 params.snackbarHostState.showSnackbar(message = msg, withDismissAction = true)
@@ -139,6 +233,8 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             showLauncherIcon = showLauncherIcon,
             isDebugMode = isDebugMode,
             forceDirectBoot = forceDirectBoot,
+            transcriptionEnabled = transcriptionEnabled,
+            transcriptionState = transcriptionState,
             onCallRecordingChange = { enabled ->
                 if (!enabled || Permissions.haveRequired(context)) {
                     prefs.isCallRecordingEnabled = enabled
@@ -200,6 +296,39 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                     viewModel.addAlert(SettingsAlert.BrowserNotFound)
                 }
             },
+            onTranscriptionChange = { enabled ->
+                if (enabled) {
+                    if (transcriptionState.supported) {
+                        if (transcriptionState.ready) {
+                            prefs.transcriptionEnabled = true
+                            reloadPrefs++
+                        } else {
+                            showTranscriptionConsent = true
+                        }
+                    }
+                } else {
+                    prefs.transcriptionEnabled = false
+                    TranscriptionJobService.cancelPending(context)
+                    if (!transcriptionState.ready) {
+                        try {
+                            TranscriptionModel.cancelDownload(context)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to cancel transcription model download", e)
+                        }
+                    }
+                    reloadPrefs++
+                    refreshTranscription()
+                }
+            },
+            onTranscriptionRetry = {
+                try {
+                    TranscriptionModel.download(context)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to start transcription model download", e)
+                    viewModel.addAlert(SettingsAlert.TranscriptionDownloadFailed(e.toString()))
+                }
+                refreshTranscription()
+            },
             onForceDirectBootChange = { enabled ->
                 prefs.forceDirectBoot = enabled
                 reloadPrefs++
@@ -220,6 +349,35 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             reloadPrefs++
         }
     }
+
+    if (showTranscriptionConsent) {
+        TranscriptionConsentDialog(
+            onModelPage = {
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, TranscriptionModel.MODELS_PAGE.toUri()))
+                } catch (_: ActivityNotFoundException) {
+                    viewModel.addAlert(SettingsAlert.BrowserNotFound)
+                }
+            },
+            onConfirm = {
+                showTranscriptionConsent = false
+                prefs.transcriptionEnabled = true
+                reloadPrefs++
+                try {
+                    TranscriptionModel.download(context)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to start transcription model download", e)
+                    prefs.transcriptionEnabled = false
+                    reloadPrefs++
+                    viewModel.addAlert(SettingsAlert.TranscriptionDownloadFailed(e.toString()))
+                }
+                refreshTranscription()
+            },
+            onDismiss = {
+                showTranscriptionConsent = false
+            },
+        )
+    }
 }
 
 @Composable
@@ -236,6 +394,8 @@ private fun SettingsContent(
     showLauncherIcon: Boolean,
     isDebugMode: Boolean,
     forceDirectBoot: Boolean,
+    transcriptionEnabled: Boolean,
+    transcriptionState: TranscriptionUiState,
     onCallRecordingChange: (Boolean) -> Unit,
     onRecordRulesSettings: () -> Unit,
     onOutputDirSettings: () -> Unit,
@@ -249,6 +409,8 @@ private fun SettingsContent(
     onShowLauncherIconChange: (Boolean) -> Unit,
     onDebugModeChange: (Boolean) -> Unit,
     onSourceRepoOpen: () -> Unit,
+    onTranscriptionChange: (Boolean) -> Unit,
+    onTranscriptionRetry: () -> Unit,
     onForceDirectBootChange: (Boolean) -> Unit,
     onMigrateDirectBoot: () -> Unit,
     onSaveLogs: () -> Unit,
@@ -375,6 +537,55 @@ private fun SettingsContent(
             )
         }
 
+        item(key = "transcription") {
+            PreferenceCategory(
+                title = { Text(text = stringResource(R.string.pref_header_transcription)) },
+                modifier = Modifier.animateItem(),
+            )
+        }
+
+        val transcriptionFailed = transcriptionState.supported
+                && transcriptionEnabled
+                && !transcriptionState.ready
+                && !transcriptionState.downloading
+
+        item(key = "transcription_switch") {
+            SwitchPreference(
+                checked = transcriptionEnabled,
+                onCheckedChange = onTranscriptionChange,
+                shapes = if (transcriptionFailed) {
+                    BetterSegmentedShapes.top()
+                } else {
+                    BetterSegmentedShapes.single()
+                },
+                enabled = transcriptionState.supported,
+                title = { Text(text = stringResource(R.string.pref_transcription_name)) },
+                summary = {
+                    TranscriptionSummary(
+                        state = transcriptionState,
+                        enabled = transcriptionEnabled,
+                    )
+                },
+                modifier = Modifier.animateItem(),
+            )
+        }
+
+        if (transcriptionFailed) {
+            item(key = "transcription_retry") {
+                Preference(
+                    onClick = onTranscriptionRetry,
+                    shapes = BetterSegmentedShapes.bottom(),
+                    title = {
+                        Text(text = stringResource(R.string.pref_transcription_retry_name))
+                    },
+                    summary = {
+                        Text(text = stringResource(R.string.pref_transcription_retry_desc))
+                    },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        }
+
         item(key = "about") {
             PreferenceCategory(
                 title = { Text(text = stringResource(R.string.pref_header_about)) },
@@ -445,6 +656,56 @@ private fun SettingsContent(
                 showMinDurationDialog = false
             },
         )
+    }
+}
+
+@Composable
+private fun TranscriptionSummary(
+    state: TranscriptionUiState,
+    enabled: Boolean,
+) {
+    when {
+        !state.supported -> {
+            Text(text = stringResource(R.string.pref_transcription_unsupported))
+        }
+        state.ready -> {
+            Text(text = stringResource(R.string.pref_transcription_desc_ready))
+        }
+        !enabled -> {
+            val context = LocalContext.current
+            val downloadSize = remember(context) {
+                Formatter.formatShortFileSize(context, TranscriptionModel.DOWNLOAD_SIZE_BYTES)
+            }
+            Text(text = stringResource(R.string.pref_transcription_desc_download, downloadSize))
+        }
+        state.downloading -> {
+            val progress = state.progress
+            Column {
+                Text(
+                    text = if (progress != null) {
+                        stringResource(
+                            R.string.pref_transcription_downloading_progress,
+                            progress,
+                        )
+                    } else {
+                        stringResource(R.string.pref_transcription_downloading)
+                    },
+                )
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    )
+                }
+            }
+        }
+        else -> {
+            Text(text = stringResource(R.string.pref_transcription_failed))
+        }
     }
 }
 
@@ -540,6 +801,13 @@ private fun PreviewSettingsScreen() {
                 showLauncherIcon = true,
                 isDebugMode = true,
                 forceDirectBoot = false,
+                transcriptionEnabled = true,
+                transcriptionState = TranscriptionUiState(
+                    supported = true,
+                    ready = false,
+                    downloading = true,
+                    progress = 42,
+                ),
                 onCallRecordingChange = {},
                 onRecordRulesSettings = {},
                 onOutputDirSettings = {},
@@ -553,6 +821,8 @@ private fun PreviewSettingsScreen() {
                 onShowLauncherIconChange = {},
                 onDebugModeChange = {},
                 onSourceRepoOpen = {},
+                onTranscriptionChange = {},
+                onTranscriptionRetry = {},
                 onForceDirectBootChange = {},
                 onMigrateDirectBoot = {},
                 onSaveLogs = {},
