@@ -32,13 +32,14 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.Executors
-import javax.net.ssl.SSLHandshakeException
-import javax.net.ssl.SSLPeerUnverifiedException
+
+private val queueJson = Json { ignoreUnknownKeys = true }
 
 internal class WebDavQueue(context: Context) {
     private val app = context.applicationContext
@@ -54,14 +55,6 @@ internal class WebDavQueue(context: Context) {
     private val settingsStore: WebDavSettingsStore
         get() = WebDavSettingsStore(app)
 
-    data class Summary(
-        val pending: Int,
-        val blocked: Int,
-        val otherDestination: Int,
-        val error: String?,
-        val blockedFile: String? = null,
-    )
-
     class Draft internal constructor(val directory: File, internal val destination: String)
 
     data class Attachment(val file: File, val basename: String, val mimeType: String)
@@ -75,6 +68,8 @@ internal class WebDavQueue(context: Context) {
         val checkpointPresent: Boolean,
         val retryable: Boolean,
         val uploadActive: Boolean,
+        val sourceUri: String? = null,
+        val sourcePath: String? = null,
     )
 
     @Serializable
@@ -85,10 +80,40 @@ internal class WebDavQueue(context: Context) {
         val destination: String,
         val files: List<QueuedFile>,
         val transcriptionRequired: Boolean? = null,
+        val createdAt: Long? = null,
+        val localSaved: Boolean = false,
+        val publishLocalTranscript: Boolean = false,
     )
 
     @Serializable
     private data class Blocked(val reason: String, val remoteName: String?)
+
+    private data class RestoreOutcome(val restored: Boolean, val failure: String?)
+
+    enum class UploadState {
+        WAITING_TRANSCRIPTION,
+        QUEUED,
+        CHECKING,
+        UPLOADING,
+        RETRYING,
+        FAILED,
+        PAUSED,
+        OTHER_DESTINATION,
+        COMPLETED,
+    }
+
+    data class UploadSnapshot(
+        val id: String,
+        val label: String?,
+        val createdAt: Long,
+        val state: UploadState,
+        val error: String?,
+        val fileIndex: Int?,
+        val fileCount: Int?,
+        val percent: Int?,
+        val canRetry: Boolean,
+        val fileName: String? = null,
+    )
 
     fun readSettings(): WebDavSettings? = synchronized(lock) {
         if (!unlocked) return null
@@ -113,24 +138,40 @@ internal class WebDavQueue(context: Context) {
             retry()
         } else {
             WebDavJobService.cancel(app)
+            clearActiveProgress()
             changed()
         }
     }
 
-    fun newDraft(deviceProtected: Boolean): Draft? {
-        val destination = if (deviceProtected) {
-            synchronized(lock) { routing.readOrNull()?.takeIf(String::isNotEmpty) }
-        } else {
-            readSettings()?.takeIf { it.enabled }?.destination
-        } ?: return null
-        val root = if (deviceProtected) deviceRoot else credentialRoot
+    fun enabledDeviceDestination(): String? = synchronized(lock) {
+        routing.readOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun newUploadCopyDraft(recordedDestination: String? = null): Draft? {
+        if (!unlocked) return null
+        val destination = recordedDestination
+            ?: readSettings()?.takeIf { it.enabled }?.destination ?: return null
+        val root = credentialRoot
         if (root.mkdirs()) syncDirectory(root.parentFile!!)
         val directory = File(root, "$ACTIVE_DRAFT${UUID.randomUUID()}/$PAYLOAD")
         if (!directory.mkdirs()) throw IOException("Failed to create WebDAV staging directory")
+        val entry = directory.parentFile!!
+        try {
+            // Persist the upload-copy marker before the caller starts copying any file.
+            AtomicFile(File(entry, UPLOAD_COPY)).write("")
+            syncDirectory(entry)
+        } catch (e: Exception) {
+            entry.deleteRecursively()
+            throw e
+        }
         return Draft(directory, destination)
     }
 
-    fun commit(draft: Draft, attachments: List<Attachment>) {
+    fun commit(
+        draft: Draft,
+        attachments: List<Attachment>,
+        localRecording: WebDavLocalRecording,
+    ): Boolean {
         require(attachments.isNotEmpty())
         val directory = draft.directory
         val entry = directory.parentFile!!
@@ -154,8 +195,23 @@ internal class WebDavQueue(context: Context) {
             .distinct()
             .forEach(::syncDirectory)
         val required = Preferences(app).transcriptionEnabled
-        writeManifest(entry, Manifest(draft.destination, files, required))
+        val now = System.currentTimeMillis()
+        // Persist the local link before the manifest can become recoverable.
+        writeLocalRecording(entry, localRecording)
+        writeManifest(entry, Manifest(
+            destination = draft.destination,
+            files = files,
+            transcriptionRequired = required,
+            createdAt = now,
+            localSaved = true,
+        ))
+        val uploadCopyMarker = File(entry, UPLOAD_COPY)
+        if (uploadCopyMarker.exists()) {
+            uploadCopyMarker.delete()
+            runCatching { syncDirectory(entry) }
+        }
         publish(entry, id)
+        return required
     }
 
     private fun publish(entry: File, id: String) {
@@ -172,38 +228,148 @@ internal class WebDavQueue(context: Context) {
     }
 
     fun abandon(draft: Draft) {
-        val entry = draft.directory.parentFile!!
-        AtomicFile(File(entry, MANIFEST)).delete()
-        // A failed move can leave the only local copy in this draft.
-        entry.walkBottomUp().filter(File::isDirectory).forEach { it.delete() }
+        draft.directory.parentFile!!.deleteRecursively()
     }
 
-    fun summary(): Summary = synchronized(lock) {
-        val destination = readSettings()?.destination
-        val entries = entries()
-        val manifests = entries.associateWith(::manifest)
-        val current = entries.filter { destination != null && manifests[it]?.destination == destination }
-        val errors = current.mapNotNull {
-            runCatching { File(it, ERROR).readText() }.getOrNull()?.let { text ->
-                runCatching { Json.decodeFromString<Blocked>(text) }.getOrElse { Blocked("local", null) }
+    fun uploadSnapshots(): List<UploadSnapshot> {
+        val active = currentActiveProgress()
+        return synchronized(lock) {
+            if (!unlocked) return emptyList()
+            val prefs = runCatching { Preferences(app) }.getOrNull()
+            val settings = runCatching { settingsStore.read() }.getOrNull()
+            val routingValue = runCatching { routing.readOrNull() }.getOrNull()
+            val settingsEnabled = settings != null && settings.enabled &&
+                routingValue == settings.destination
+            val destination = settings?.destination
+            val transcriptionEnabled = runCatching {
+                prefs?.transcriptionEnabled ?: false
+            }.getOrDefault(false)
+            val modelReady by lazy {
+                runCatching { TranscriptionModel.isReady(app) }.getOrDefault(false)
             }
+            val result = mutableListOf<UploadSnapshot>()
+            val entryIds = mutableSetOf<String>()
+            for (entry in entries()) {
+                val id = entry.name.removePrefix(READY)
+                entryIds += id
+                val manifest = manifest(entry)
+                val verified = File(entry, VERIFIED).exists()
+                val blocked = readFailure(entry, ERROR)
+                val needsLocalTranscript = manifest != null && needsLocalTranscript(entry, manifest)
+                val retry = readFailure(entry, RETRY) ?: readFailure(entry, RESTORE_ERROR)
+                    ?: if (needsLocalTranscript) {
+                        readFailure(entry, LOCAL_TRANSCRIPT_ERROR)
+                            ?: Blocked("local_transcript", null).takeIf { verified }
+                    } else {
+                        null
+                    }
+                val localRecording = readLocalRecording(entry)
+                val label = manifest?.let { taskLabel(entry, it, id) }
+                val createdAt = manifest?.createdAt
+                    ?: File(entry, MANIFEST).lastModified().takeIf { it > 0 }
+                    ?: entry.lastModified()
+                val activeProgress = active[id]
+                val required = manifest?.let {
+                    it.transcriptionRequired ?: ((!verified) && transcriptionEnabled)
+                } ?: false
+                val matches = manifest != null && destination != null &&
+                    manifest.destination == destination
+                val canTranscribe = !required || transcriptionEnabled
+                val hasPrimary = manifest?.localSaved == true || localRecording != null
+                val waitingForRestore = verified && !hasPrimary && manifest?.files?.any {
+                    it.mimeType.startsWith("audio/") &&
+                            runCatching { payload(entry, it).isFile }.getOrDefault(false)
+                } == true
+                val state = when {
+                    manifest == null -> UploadState.FAILED
+                    !matches -> UploadState.OTHER_DESTINATION
+                    blocked != null -> UploadState.FAILED
+                    required && !transcriptionEnabled -> UploadState.PAUSED
+                    required -> UploadState.WAITING_TRANSCRIPTION
+                    verified && !waitingForRestore && retry == null -> UploadState.COMPLETED
+                    !settingsEnabled -> UploadState.PAUSED
+                    activeProgress != null -> activeProgress.state
+                    retry != null -> UploadState.RETRYING
+                    waitingForRestore -> UploadState.PAUSED
+                    else -> UploadState.QUEUED
+                }
+                val progress = activeProgress.takeIf {
+                    state == UploadState.UPLOADING || state == UploadState.CHECKING
+                }
+                val failure = if (progress == null) blocked ?: retry else null
+                val reason = when {
+                    failure != null -> failure.reason
+                    manifest == null -> "local"
+                    required && !transcriptionEnabled && matches -> "transcription_disabled"
+                    state == UploadState.WAITING_TRANSCRIPTION && !modelReady -> "transcription_model"
+                    else -> null
+                }
+                val canRetry = matches && settingsEnabled && canTranscribe &&
+                        (state == UploadState.FAILED || state == UploadState.RETRYING)
+                val fileIndex = progress?.fileIndex ?: failure?.remoteName?.let { name ->
+                    manifest?.files?.indexOfFirst { it.name == name }?.takeIf { it >= 0 }?.plus(1)
+                }
+                result += UploadSnapshot(
+                    id = id,
+                    label = label,
+                    createdAt = createdAt,
+                    state = state,
+                    error = reason,
+                    fileIndex = fileIndex,
+                    fileCount = progress?.fileCount ?: manifest?.files?.size,
+                    percent = progress?.percent,
+                    canRetry = canRetry,
+                    fileName = progress?.fileName ?: failure?.remoteName,
+                )
+            }
+            val history = readCompletedHistory()
+                .filterNot { it.id in entryIds }
+                .sortedByDescending { it.completedAt }
+                .take(MAX_COMPLETED_SNAPSHOTS)
+                .map { record ->
+                    UploadSnapshot(
+                        id = record.id,
+                        label = record.label,
+                        createdAt = record.createdAt,
+                        state = UploadState.COMPLETED,
+                        error = null,
+                        fileIndex = null,
+                        fileCount = record.fileCount,
+                        percent = null,
+                        canRetry = false,
+                    )
+                }
+            result + history
         }
-        val unreadable = manifests.values.count { it == null }
-        val error = errors.firstOrNull()
-        val missingModel = TranscriptionModel.isTranscriptionEnabled(app) &&
-            current.any { manifests[it]?.transcriptionRequired != false } &&
-            !TranscriptionModel.isReady(app)
-        Summary(current.size + unreadable, errors.size + unreadable,
-            entries.size - current.size - unreadable,
-            error?.reason ?: "local".takeIf { unreadable != 0 }
-                ?: "transcription_model".takeIf { missingModel }, error?.remoteName)
     }
 
-    fun retry() {
-        val settings = readSettings()?.takeIf { it.enabled } ?: return
+    fun retry(id: String? = null) {
+        if (id == null) {
+            val settings = readSettings()?.takeIf { it.enabled } ?: return
+            synchronized(lock) {
+                entries().filter { manifest(it)?.destination == settings.destination }
+                    .forEach {
+                        AtomicFile(File(it, ERROR)).delete()
+                        AtomicFile(File(it, RETRY)).delete()
+                    }
+            }
+            changed()
+            schedule(force = true)
+            return
+        }
+        if (!unlocked) return
         synchronized(lock) {
-            entries().filter { manifest(it)?.destination == settings.destination }
-                .forEach { AtomicFile(File(it, ERROR)).delete() }
+            val settings = readSettings()?.takeIf { it.enabled } ?: return
+            val entry = entries().firstOrNull { it.name.removePrefix(READY) == id } ?: return
+            val manifest = manifest(entry) ?: return
+            if (manifest.destination != settings.destination) return
+            val verified = File(entry, VERIFIED).exists()
+            val transcriptionEnabled = Preferences(app).transcriptionEnabled
+            val required = manifest.transcriptionRequired
+                ?: ((!verified) && transcriptionEnabled)
+            if (required && !transcriptionEnabled) return
+            AtomicFile(File(entry, ERROR)).delete()
+            AtomicFile(File(entry, RETRY)).delete()
         }
         changed()
         schedule(force = true)
@@ -230,6 +396,18 @@ internal class WebDavQueue(context: Context) {
             manifest(entry)?.let { it.transcriptionRequired != false } == true
     }
 
+    fun pendingLocalTranscriptionUris(): Set<String> = synchronized(lock) {
+        entries().mapNotNullTo(mutableSetOf()) { entry ->
+            val manifest = manifest(entry) ?: return@mapNotNullTo null
+            val needsTranscription = manifest.transcriptionRequired == true && !File(entry, ERROR).exists()
+            if (needsTranscription || needsLocalTranscript(entry, manifest)) {
+                readLocalRecording(entry)?.uri
+            } else {
+                null
+            }
+        }
+    }
+
     fun taskSnapshots(): List<TaskSnapshot> {
         val active = synchronized(activeUploads) { activeUploads.toSet() }
         return synchronized(lock) {
@@ -243,15 +421,24 @@ internal class WebDavQueue(context: Context) {
             entries().mapNotNull { entry ->
                 val id = entry.name.removePrefix(READY)
                 val manifest = manifest(entry)
-                val error = runCatching { File(entry, ERROR).readText() }.getOrNull()?.let { text ->
-                    runCatching { Json.decodeFromString<Blocked>(text) }
-                        .getOrElse { Blocked("local", null) }
-                }?.reason ?: if (manifest == null) "local" else null
+                val error = readFailure(entry, ERROR)?.reason
+                    ?: if (manifest == null) "local" else null
                 val verified = File(entry, VERIFIED).exists()
+                val localRecording = readLocalRecording(entry)
                 val required = manifest?.transcriptionRequired ?: ((!verified) &&
                     prefs.transcriptionEnabled)
                 if (!required && manifest?.hasTranscript != true) return@mapNotNull null
-                val label = manifest?.let { taskLabel(it, id) }
+                if (manifest != null && error == null && verified && !required &&
+                    manifest.localSaved != true && localRecording == null &&
+                    manifest.files.any { file ->
+                        file.mimeType.startsWith("audio/") &&
+                            runCatching { payload(entry, file).isFile }.getOrDefault(false)
+                    }
+                ) {
+                    // Waiting for the legacy local restore; it must not reappear as a new upload.
+                    return@mapNotNull null
+                }
+                val label = manifest?.let { taskLabel(entry, it, id) }
                 val matches = manifest != null && currentDestination != null &&
                     manifest.destination == currentDestination
                 val retryable = error != null && settingsEnabled && matches &&
@@ -265,6 +452,8 @@ internal class WebDavQueue(context: Context) {
                     checkpointPresent = File(entry, TRANSCRIPTION_PROGRESS).isFile,
                     retryable = retryable,
                     uploadActive = id in active,
+                    sourceUri = localRecording?.uri,
+                    sourcePath = localRecording?.path,
                 )
             }
         }
@@ -289,16 +478,11 @@ internal class WebDavQueue(context: Context) {
             it.mimeType == TranscriptionOutput.MIME_TYPE && it.name.endsWith(".transcript.txt")
         }
 
-    private fun taskLabel(manifest: Manifest, id: String): String? {
+    private fun taskLabel(entry: File, manifest: Manifest, id: String): String? {
         val file = manifest.files.firstOrNull { it.mimeType.startsWith("audio/") }
-            ?: manifest.files.firstOrNull() ?: return null
-        val name = file.name
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
-        val suffix = "-$id"
-        val stripped = if (base.endsWith(suffix)) base.dropLast(suffix.length) else base
-        return (stripped.ifBlank { base } + ext).take(120)
+            ?: manifest.files.firstOrNull()
+        val localPath = readLocalRecording(entry)?.path
+        return webDavLabel(localPath, file?.name, id)
     }
 
     private fun markWebDavQueued(
@@ -348,8 +532,6 @@ internal class WebDavQueue(context: Context) {
                     errorCode = error,
                     finishedAt = now,
                     updatedAt = now,
-                    chunksDone = null,
-                    chunksTotal = null,
                     chunkIndex = null,
                     decodedSamples = null,
                     fileIndex = null,
@@ -379,7 +561,8 @@ internal class WebDavQueue(context: Context) {
                 val checkpoint = AtomicFile(File(entry, TRANSCRIPTION_PROGRESS))
                 val entryId = entry.name.removePrefix(READY)
                 val taskId = webDavTaskId(entryId)
-                val label = taskLabel(manifest, entryId)
+                val localRecording = readLocalRecording(entry)
+                val label = taskLabel(entry, manifest, entryId)
                 val startedAt = System.currentTimeMillis()
                 TranscriptionTasks.modify(
                     app,
@@ -403,6 +586,8 @@ internal class WebDavQueue(context: Context) {
                             totalSamples = null,
                             fileIndex = null,
                             fileCount = null,
+                            sourceUri = localRecording?.uri ?: current.sourceUri,
+                            sourcePath = localRecording?.path ?: current.sourcePath,
                         )
                     }
                 }
@@ -412,18 +597,27 @@ internal class WebDavQueue(context: Context) {
                     if (!source.isFile) throw FileNotFoundException()
                     val name = "${audio.name.substringBeforeLast('.')}.transcript.txt"
                     val transcript = QueuedFile(name, name, TranscriptionOutput.MIME_TYPE)
-                    val text = transcribe(taskId, source.toUri(), checkpoint, stopped)
+                    val existing = runCatching {
+                        localRecording?.existingTranscript(app)?.takeIf { it.isNotBlank() }
+                    }.getOrNull()
+                    val text = existing ?: transcribe(taskId, source.toUri(), checkpoint, stopped)
                     checkActive()
                     val target = payload(entry, transcript)
                     AtomicFile(target).write(text)
                     syncDirectory(target.parentFile!!)
                     checkActive()
+                    val updatedManifest = manifest.copy(
+                        files = manifest.files + transcript,
+                        transcriptionRequired = false,
+                        publishLocalTranscript = existing == null,
+                    )
                     synchronized(lock) {
-                        writeManifest(entry, manifest.copy(
-                            files = manifest.files + transcript, transcriptionRequired = false,
-                        ))
+                        writeManifest(entry, updatedManifest)
                         checkpoint.delete()
                     }
+                    prepared = true
+                    syncLocalTranscript(entry, updatedManifest) {}
+                    val publishTarget = localRecording ?: readLocalRecording(entry)
                     TranscriptionTasks.modifyExisting(app, taskId, skipIfCancelled = true) { current ->
                         if (!current.isActive || current.stage == TaskStage.UPLOADING) {
                             current
@@ -443,11 +637,12 @@ internal class WebDavQueue(context: Context) {
                                 fileIndex = null,
                                 fileCount = null,
                                 label = current.label ?: label,
+                                sourceUri = publishTarget?.uri ?: current.sourceUri,
+                                sourcePath = publishTarget?.path ?: current.sourcePath,
                                 updatedAt = now,
                             )
                         }
                     }
-                    prepared = true
                 } catch (e: InterruptedIOException) {
                     if (stopped()) {
                         markWebDavQueued(
@@ -458,7 +653,7 @@ internal class WebDavQueue(context: Context) {
                         )
                         throw e
                     }
-                    blockTranscription(entry, checkpoint)
+                    blockTranscription(entry)
                     markWebDavFailed(taskId, label, "transcription")
                     blocked = true
                 } catch (_: Exception) {
@@ -473,7 +668,7 @@ internal class WebDavQueue(context: Context) {
                         )
                         throw interrupted
                     }
-                    blockTranscription(entry, checkpoint)
+                    blockTranscription(entry)
                     markWebDavFailed(taskId, label, "transcription")
                     blocked = true
                 } catch (_: LinkageError) {
@@ -488,7 +683,7 @@ internal class WebDavQueue(context: Context) {
                         )
                         throw interrupted
                     }
-                    blockTranscription(entry, checkpoint)
+                    blockTranscription(entry)
                     markWebDavFailed(taskId, label, "transcription")
                     blocked = true
                 }
@@ -500,10 +695,53 @@ internal class WebDavQueue(context: Context) {
         }
     }
 
-    private fun blockTranscription(entry: File, checkpoint: AtomicFile) {
+    private fun blockTranscription(entry: File) {
         synchronized(lock) {
-            checkpoint.delete()
-            AtomicFile(File(entry, ERROR)).write(Json.encodeToString(Blocked("transcription", null)))
+            AtomicFile(File(entry, ERROR)).write(queueJson.encodeToString(Blocked("transcription", null)))
+        }
+    }
+
+    private fun needsLocalTranscript(entry: File, manifest: Manifest): Boolean =
+        manifest.publishLocalTranscript && !File(entry, LOCAL_TRANSCRIPT_PUBLISHED).exists()
+
+    /** Keep the staged transcript available if a temporary local error prevents publishing it. */
+    private fun syncLocalTranscript(
+        entry: File,
+        manifest: Manifest,
+        checkActive: () -> Unit,
+    ): Boolean {
+        if (!needsLocalTranscript(entry, manifest)) return true
+        val local = readLocalRecording(entry) ?: return !manifest.localSaved
+        val transcript = manifest.files.first {
+            it.mimeType == TranscriptionOutput.MIME_TYPE && it.name.endsWith(".transcript.txt")
+        }
+        val error = AtomicFile(File(entry, LOCAL_TRANSCRIPT_ERROR))
+        return try {
+            synchronized(localTranscriptLock) {
+                // The transcription worker runs in a different process from upload/cleanup.
+                RandomAccessFile(File(entry, LOCAL_TRANSCRIPT_LOCK), "rw").use { lockFile ->
+                    lockFile.channel.lock().use {
+                        if (needsLocalTranscript(entry, manifest)) {
+                            checkActive()
+                            local.publishTranscript(app, payload(entry, transcript).readText()) {
+                                checkActive()
+                                false
+                            }
+                            AtomicFile(File(entry, LOCAL_TRANSCRIPT_PUBLISHED)).write("")
+                        }
+                        error.delete()
+                    }
+                }
+            }
+            true
+        } catch (e: Exception) {
+            checkActive()
+            if (!entry.isDirectory) return true
+            Log.w(TAG, "Could not save the local transcript (${e.javaClass.simpleName})")
+            runCatching {
+                error.write(queueJson.encodeToString(Blocked("local_transcript", transcript.name)))
+            }
+            false
         }
     }
 
@@ -526,6 +764,11 @@ internal class WebDavQueue(context: Context) {
                                 manifest.files.all { payload(entry, it).isFile }) {
                                 // The prior process finished local staging before it was stopped.
                                 publish(entry, entry.name.takeLast(UUID_LENGTH))
+                            } else if (File(entry, UPLOAD_COPY).exists() ||
+                                File(entry, LOCAL_RECORDING).exists()) {
+                                // The original recording is already in local storage. Never keep a
+                                // partial duplicate upload copy.
+                                entry.deleteRecursively()
                             } else {
                                 recovered = recoverLocalFiles(entry) || recovered
                             }
@@ -534,6 +777,16 @@ internal class WebDavQueue(context: Context) {
                         }
                     }
                 }
+                var restoreUpdated = false
+                for (entry in entries()) {
+                    val outcome = restoreLegacyEntry(entry)
+                    if (recordRestoreOutcome(entry, outcome)) restoreUpdated = true
+                    manifest(entry)?.takeIf { needsLocalTranscript(entry, it) }?.let {
+                        syncLocalTranscript(entry, it) {}
+                        restoreUpdated = true
+                    }
+                }
+                if (restoreUpdated) changed()
                 if (recovered) {
                     Notifications(app).notifyWebDav(R.string.webdav_notification_recovered, failed = true)
                 }
@@ -541,6 +794,81 @@ internal class WebDavQueue(context: Context) {
                 schedule()
             }
         }
+    }
+
+    private fun restoreLegacyEntry(entry: File): RestoreOutcome {
+        val entryId = entry.name.removePrefix(READY)
+        val initial = synchronized(lock) {
+            if (entryId in restoringEntries || readLocalRecording(entry) != null) {
+                return RestoreOutcome(false, null)
+            }
+            val manifest = manifest(entry) ?: return RestoreOutcome(false, null)
+            if (manifest.localSaved) {
+                return RestoreOutcome(false, null)
+            }
+            val audio = manifest.files.firstOrNull { it.mimeType.startsWith("audio/") }
+                ?: return RestoreOutcome(false, null)
+            val audioFile = runCatching { payload(entry, audio) }.getOrNull()
+                ?: return RestoreOutcome(false, null)
+            if (!audioFile.isFile) return RestoreOutcome(false, null)
+            restoringEntries.add(entryId)
+            manifest to audio
+        }
+        val (manifest, audio) = initial
+        try {
+            val files = manifest.files.mapNotNull { queued ->
+                val file = runCatching { payload(entry, queued) }.getOrNull()
+                    ?: return@mapNotNull null
+                if (file.isFile) file to queued.mimeType else null
+            }
+            if (files.none { it.second.startsWith("audio/") }) {
+                return RestoreOutcome(false, "local")
+            }
+            val metadata = manifest.files.firstOrNull { queued ->
+                val mime = queued.mimeType.substringBefore(';').trim()
+                mime.equals("application/json", ignoreCase = true) ||
+                    mime.endsWith("+json", ignoreCase = true) ||
+                    queued.name.endsWith(".json", ignoreCase = true)
+            }
+            val finalPath = metadata?.path?.let(::legacyRestorePathOrNull)
+                ?: legacyRestorePath(audio.path, audio.name)
+            val recording = LegacyWebDavRecording.restore(app, entryId, files, finalPath)
+            synchronized(lock) {
+                writeLocalRecording(entry, recording)
+            }
+            return RestoreOutcome(true, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not restore legacy WebDAV recording (${e.javaClass.simpleName})")
+            return RestoreOutcome(false, classifyWebDavFailure(e, localOperation = true).reason)
+        } catch (_: LinkageError) {
+            Log.w(TAG, "Could not restore legacy WebDAV recording")
+            return RestoreOutcome(false, "local")
+        } finally {
+            synchronized(lock) { restoringEntries.remove(entryId) }
+        }
+    }
+
+    private fun recordRestoreOutcome(entry: File, outcome: RestoreOutcome): Boolean {
+        if (outcome.restored) {
+            synchronized(lock) {
+                runCatching {
+                    AtomicFile(File(entry, RESTORE_ERROR)).delete()
+                    syncDirectory(entry)
+                }
+            }
+            return true
+        }
+        val reason = outcome.failure ?: return false
+        val remoteName = manifest(entry)?.files
+            ?.firstOrNull { it.mimeType.startsWith("audio/") }?.name
+        synchronized(lock) {
+            runCatching {
+                AtomicFile(File(entry, RESTORE_ERROR)).write(
+                    queueJson.encodeToString(Blocked(reason, remoteName)))
+                syncDirectory(entry)
+            }
+        }
+        return true
     }
 
     private fun recoverLocalFiles(entry: File): Boolean {
@@ -577,7 +905,12 @@ internal class WebDavQueue(context: Context) {
     }
 
     data class DrainResult(val retry: Boolean, val archived: Boolean, val blocked: Boolean)
-    data class UploadProgress(val fileIndex: Int, val fileCount: Int, val percent: Int?)
+    data class UploadProgress(
+        val entryId: String,
+        val fileIndex: Int,
+        val fileCount: Int,
+        val percent: Int?,
+    )
 
     fun drain(
         connect: (URL) -> HttpURLConnection,
@@ -600,16 +933,26 @@ internal class WebDavQueue(context: Context) {
             if (manifest.destination != settings.destination || File(entry, ERROR).exists()) {
                 continue
             }
+            val restoreOutcome = restoreLegacyEntry(entry)
+            if (recordRestoreOutcome(entry, restoreOutcome)) changed()
             if (manifest.transcriptionRequired == true) continue
             val entryId = entry.name.removePrefix(READY)
             val taskId = webDavTaskId(entryId).takeIf { manifest.hasTranscript }
-            val label = taskLabel(manifest, entryId)
+            val localRecording = readLocalRecording(entry)
+            val label = taskLabel(entry, manifest, entryId)
+            val verified = File(entry, VERIFIED)
+            val wasVerified = AtomicFile(verified).readOrNull() == VERIFIED
+            val audio = manifest.files.firstOrNull { it.mimeType.startsWith("audio/") }
+            val audioExtant = audio?.let { queued ->
+                runCatching { payload(entry, queued).isFile }.getOrDefault(false)
+            } ?: false
             var remoteName: String? = null
             var uploadStarted = false
             var taskTerminal = false
+            var progressActive = false
+            var localOperation = false
             try {
                 if (settings != readSettings()) break
-                val verified = File(entry, VERIFIED)
                 val startedAt = System.currentTimeMillis()
                 if (taskId != null) TranscriptionTasks.modify(app, taskId, TaskKind.WEBDAV, defaultLabel = label) { current ->
                     if (current.status == TaskStatus.CANCELLED) {
@@ -630,6 +973,8 @@ internal class WebDavQueue(context: Context) {
                             totalSamples = null,
                             fileIndex = if (manifest.files.isEmpty()) null else 1,
                             fileCount = manifest.files.size,
+                            sourceUri = localRecording?.uri ?: current.sourceUri,
+                            sourcePath = localRecording?.path ?: current.sourcePath,
                         )
                     }
                 }
@@ -637,9 +982,21 @@ internal class WebDavQueue(context: Context) {
                     synchronized(activeUploads) { activeUploads.add(entryId) }
                     uploadStarted = true
                 }
-                if (AtomicFile(verified).readOrNull() != VERIFIED) {
+                if (!wasVerified) {
+                    val fileCount = manifest.files.size
+                    publishActiveProgress(
+                        entryId,
+                        UploadState.CHECKING,
+                        1.takeIf { fileCount > 0 },
+                        fileCount,
+                        null,
+                        manifest.files.firstOrNull()?.name,
+                        force = true,
+                    )
+                    progressActive = true
                     var fileIndex = 0
                     for (file in manifest.files) {
+                        checkActive()
                         if (settings != readSettings()) return DrainResult(retry, archived, blocked)
                         remoteName = file.name
                         fileIndex++
@@ -653,15 +1010,33 @@ internal class WebDavQueue(context: Context) {
                                     stage = TaskStage.UPLOADING,
                                     errorCode = null,
                                     fileIndex = fileIndex,
-                                    fileCount = manifest.files.size,
+                                    fileCount = fileCount,
                                     updatedAt = now,
                                 )
                             }
                         }
                         val local = payload(entry, file)
                         if (!local.isFile) throw FileNotFoundException()
+                        publishActiveProgress(
+                            entryId,
+                            UploadState.CHECKING,
+                            fileIndex,
+                            fileCount,
+                            null,
+                            file.name,
+                            force = true,
+                        )
                         client.archive(local, file.name, file.mimeType) { percent ->
-                            onProgress(UploadProgress(fileIndex, manifest.files.size, percent))
+                            checkActive()
+                            publishActiveProgress(
+                                entryId,
+                                if (percent == null) UploadState.CHECKING else UploadState.UPLOADING,
+                                fileIndex,
+                                fileCount,
+                                percent,
+                                file.name,
+                            )
+                            onProgress(UploadProgress(entryId, fileIndex, fileCount, percent))
                         }
                     }
                 } else if (taskId != null) {
@@ -681,6 +1056,8 @@ internal class WebDavQueue(context: Context) {
                         }
                     }
                 }
+                localOperation = true
+                val transcriptPublished = syncLocalTranscript(entry, manifest, checkActive)
                 synchronized(lock) {
                     checkActive()
                     if (settings != readSettings()) return DrainResult(retry, archived, blocked)
@@ -688,16 +1065,26 @@ internal class WebDavQueue(context: Context) {
                         AtomicFile(verified).write(VERIFIED)
                         syncDirectory(entry)
                     }
-                    for (file in manifest.files) {
-                        val local = payload(entry, file)
-                        if (local.exists() && !local.delete()) {
-                            throw IOException("Failed to remove verified local file")
+                    val localRecordingNow = readLocalRecording(entry)
+                    val hasPrimary = manifest.localSaved == true || localRecordingNow != null
+                    val restoring = entryId in restoringEntries
+                    val allowCleanup = transcriptPublished && !restoring && (hasPrimary || !audioExtant)
+                    if (allowCleanup) {
+                        for (file in manifest.files) {
+                            val local = payload(entry, file)
+                            if (local.exists() && !local.delete()) {
+                                throw IOException("Failed to remove verified local file")
+                            }
                         }
+                        recordCompleted(entry, entryId, label, manifest)
+                        // Keep the verification marker until cleanup of every payload has succeeded.
+                        val done = File(entry.parentFile!!, "$DONE${entry.name.removePrefix(READY)}")
+                        if (!entry.renameTo(done)) throw IOException("Failed to retire WebDAV entry")
+                        done.deleteRecursively()
+                    } else {
+                        AtomicFile(File(entry, RETRY)).delete()
+                        retry = true
                     }
-                    // Keep the verification marker until cleanup of every payload has succeeded.
-                    val done = File(entry.parentFile!!, "$DONE${entry.name.removePrefix(READY)}")
-                    if (!entry.renameTo(done)) throw IOException("Failed to retire WebDAV entry")
-                    done.deleteRecursively()
                     archived = true
                 }
                 val finishedAt = System.currentTimeMillis()
@@ -719,7 +1106,7 @@ internal class WebDavQueue(context: Context) {
                     }
                 }
                 taskTerminal = true
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 try {
                     checkActive()
                 } catch (interrupted: InterruptedIOException) {
@@ -727,27 +1114,36 @@ internal class WebDavQueue(context: Context) {
                     taskTerminal = true
                     throw interrupted
                 }
-                val error = when (e) {
-                    is WebDavClient.VerificationFailure -> "verification"
-                    is WebDavClient.HttpFailure -> if (e.retryable) null else "http:${e.status}"
-                    is SSLHandshakeException, is SSLPeerUnverifiedException -> "tls"
-                    is FileNotFoundException -> "local"
-                    else -> null
-                }
-                if (error == null) {
+                val failure = classifyWebDavFailure(e, localOperation)
+                if (failure.retryable) {
                     retry = true
+                    synchronized(lock) {
+                        if (settings == readSettings()) {
+                            runCatching {
+                                AtomicFile(File(entry, RETRY)).write(
+                                    queueJson.encodeToString(Blocked(failure.reason, remoteName)))
+                                syncDirectory(entry)
+                            }
+                        }
+                    }
                     if (taskId != null) markWebDavQueued(taskId, label, TaskStage.WAITING_UPLOAD)
                     taskTerminal = true
                 } else {
                     synchronized(lock) {
                         if (settings != readSettings()) return DrainResult(retry, archived, blocked)
-                        AtomicFile(File(entry, ERROR)).write(Json.encodeToString(Blocked(error, remoteName)))
+                        AtomicFile(File(entry, ERROR)).write(
+                            queueJson.encodeToString(Blocked(failure.reason, remoteName)))
+                        AtomicFile(File(entry, RETRY)).delete()
                     }
                     blocked = true
-                    if (taskId != null) markWebDavFailed(taskId, label, error)
+                    if (taskId != null) markWebDavFailed(taskId, label, failure.reason)
                     taskTerminal = true
                 }
             } finally {
+                if (progressActive) {
+                    removeActiveProgress(entryId)
+                    progressActive = false
+                }
                 if (uploadStarted && taskId != null) {
                     synchronized(activeUploads) { activeUploads.remove(entryId) }
                     if (!taskTerminal) {
@@ -772,12 +1168,12 @@ internal class WebDavQueue(context: Context) {
 
     private fun manifest(entry: File): Manifest? = synchronized(lock) {
         runCatching {
-            Json.decodeFromString<Manifest>(File(entry, MANIFEST).readText())
+            queueJson.decodeFromString<Manifest>(File(entry, MANIFEST).readText())
         }.getOrNull()
     }
 
     private fun writeManifest(entry: File, manifest: Manifest) {
-        AtomicFile(File(entry, MANIFEST)).write(Json.encodeToString(manifest))
+        AtomicFile(File(entry, MANIFEST)).write(queueJson.encodeToString(manifest))
         try {
             syncDirectory(entry)
         } catch (_: Exception) {
@@ -790,8 +1186,81 @@ internal class WebDavQueue(context: Context) {
         if (manifest.transcriptionRequired != null) return manifest
         // Resolve entries from older versions before either worker can process them.
         val required = !File(entry, VERIFIED).exists() && Preferences(app).transcriptionEnabled
-        manifest.copy(transcriptionRequired = required).also { writeManifest(entry, it) }
+        return manifest.copy(transcriptionRequired = required).also { writeManifest(entry, it) }
     }
+
+    private fun readFailure(entry: File, name: String): Blocked? {
+        val text = runCatching {
+            AtomicFile(File(entry, name)).readOrNull()
+        }.getOrNull() ?: return null
+        return runCatching {
+            queueJson.decodeFromString<Blocked>(text)
+        }.getOrElse { Blocked("local", null) }
+    }
+
+    private fun readLocalRecording(entry: File): WebDavLocalRecording? {
+        val text = runCatching {
+            AtomicFile(File(entry, LOCAL_RECORDING)).readOrNull()
+        }.getOrNull() ?: return null
+        return runCatching {
+            val json = JSONObject(text)
+            if (!json.has("uri") || !json.has("path")) return null
+            WebDavLocalRecording(json.getString("uri"), json.getString("path"))
+        }.getOrNull()
+    }
+
+    private fun writeLocalRecording(entry: File, recording: WebDavLocalRecording) {
+        val text = JSONObject()
+            .put("uri", recording.uri)
+            .put("path", recording.path)
+            .toString()
+        AtomicFile(File(entry, LOCAL_RECORDING)).write(text)
+        syncDirectory(entry)
+    }
+
+    private fun recordCompleted(
+        entry: File,
+        id: String,
+        label: String?,
+        manifest: Manifest,
+    ) {
+        val root = roots().firstOrNull { home ->
+            entry.toPath().startsWith(home.toPath())
+        } ?: entry.parentFile!!
+        val createdAt = manifest.createdAt
+            ?: File(entry, MANIFEST).lastModified().takeIf { it > 0 }
+            ?: entry.lastModified()
+        val record = WebDavCompletedRecord(
+            id = id,
+            label = label,
+            createdAt = createdAt,
+            completedAt = System.currentTimeMillis(),
+            fileCount = manifest.files.size,
+        )
+        val updated = addCompletedRecord(
+            readCompletedHistory(root),
+            record,
+            MAX_COMPLETED_SNAPSHOTS,
+        )
+        AtomicFile(File(root, HISTORY)).write(queueJson.encodeToString(updated))
+        try {
+            syncDirectory(root)
+        } catch (_: Exception) {
+            Log.w(TAG, "Could not sync WebDAV history directory")
+        }
+    }
+
+    private fun readCompletedHistory(root: File): List<WebDavCompletedRecord> {
+        val text = runCatching {
+            AtomicFile(File(root, HISTORY)).readOrNull()
+        }.getOrNull() ?: return emptyList()
+        return runCatching {
+            queueJson.decodeFromString<List<WebDavCompletedRecord>>(text)
+        }.getOrElse { emptyList() }
+    }
+
+    private fun readCompletedHistory(): List<WebDavCompletedRecord> =
+        roots().flatMap(::readCompletedHistory)
 
     private fun payload(entry: File, file: QueuedFile): File {
         val root = File(entry, PAYLOAD).canonicalFile
@@ -835,17 +1304,97 @@ internal class WebDavQueue(context: Context) {
         private const val DONE = "done-"
         private const val MANIFEST = "manifest.json"
         private const val ERROR = "blocked"
+        private const val RETRY = "retrying"
+        private const val RESTORE_ERROR = "restore-error"
+        private const val LOCAL_TRANSCRIPT_ERROR = "local-transcript-error"
+        private const val LOCAL_TRANSCRIPT_LOCK = "local-transcript-lock"
+        private const val LOCAL_TRANSCRIPT_PUBLISHED = "local-transcript-published"
+        private const val LOCAL_RECORDING = "local-recording.json"
+        private const val UPLOAD_COPY = "upload-copy"
+        private const val HISTORY = "history.json"
         private const val TRANSCRIPTION_PROGRESS = "transcription-progress.json"
         private const val VERIFIED = "verified"
         private const val PAYLOAD = "payload"
         private const val UUID_LENGTH = 36
+        private const val MAX_COMPLETED_SNAPSHOTS = 20
+        private const val PROGRESS_PUBLISH_INTERVAL_MS = 500L
         private val ACTIVE_DRAFT = "$DRAFT${UUID.randomUUID()}-"
         private val lock = Any()
         private val recoveryExecutor = Executors.newSingleThreadExecutor()
         private val version = MutableStateFlow(0L)
         val changes = version.asStateFlow()
         private val activeUploads = mutableSetOf<String>()
+        private val restoringEntries = mutableSetOf<String>()
+        private val localTranscriptLock = Any()
+        private val progressLock = Any()
+        private val activeProgress = mutableMapOf<String, ActiveProgress>()
+        private var lastProgressPublished = 0L
+
+        private data class ActiveProgress(
+            val state: UploadState,
+            val fileIndex: Int?,
+            val fileCount: Int?,
+            val percent: Int?,
+            val fileName: String?,
+        )
 
         private fun changed() = version.update { it + 1 }
+
+        private fun currentActiveProgress(): Map<String, ActiveProgress> =
+            synchronized(progressLock) { activeProgress.toMap() }
+
+        private fun publishActiveProgress(
+            id: String,
+            state: UploadState,
+            fileIndex: Int?,
+            fileCount: Int?,
+            percent: Int?,
+            fileName: String?,
+            force: Boolean = false,
+        ) {
+            val now = System.currentTimeMillis()
+            var notify = force
+            synchronized(progressLock) {
+                val previous = activeProgress[id]
+                activeProgress[id] = ActiveProgress(state, fileIndex, fileCount, percent, fileName)
+                val transition = previous == null || previous.state != state ||
+                    previous.fileIndex != fileIndex || previous.fileName != fileName
+                if (notify || transition || percent == null ||
+                    now - lastProgressPublished >= PROGRESS_PUBLISH_INTERVAL_MS
+                ) {
+                    lastProgressPublished = now
+                    notify = true
+                }
+            }
+            if (notify) changed()
+        }
+
+        private fun removeActiveProgress(id: String) {
+            synchronized(progressLock) { activeProgress.remove(id) }
+        }
+
+        internal fun clearActiveProgress(entryId: String? = null) {
+            if (entryId != null) {
+                removeActiveProgress(entryId)
+                synchronized(activeUploads) { activeUploads.remove(entryId) }
+                changed()
+                return
+            }
+            var hadActive = false
+            synchronized(progressLock) {
+                if (activeProgress.isNotEmpty()) {
+                    hadActive = true
+                    activeProgress.clear()
+                }
+                lastProgressPublished = 0L
+            }
+            synchronized(activeUploads) {
+                if (activeUploads.isNotEmpty()) {
+                    hadActive = true
+                    activeUploads.clear()
+                }
+            }
+            if (hadActive) changed()
+        }
     }
 }

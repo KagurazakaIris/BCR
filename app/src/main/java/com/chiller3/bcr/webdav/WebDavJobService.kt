@@ -109,6 +109,7 @@ class WebDavJobService : JobService() {
         if (run == null) return
         run.stopped.set(true)
         run.future.cancel(true)
+        run.progress.get()?.let { WebDavQueue.clearActiveProgress(it.entryId) }
         if (run.shownProgress != null) {
             Notifications(this).finishWebDavUpload(R.string.webdav_notification_pending)
         }

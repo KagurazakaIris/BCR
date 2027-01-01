@@ -139,6 +139,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".webdav.WebDavUploadsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".settings.OutputFormatActivity"
             android:exported="false" />
 

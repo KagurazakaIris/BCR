@@ -11,7 +11,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.UserManager
 import android.telecom.Call
 import android.telecom.InCallService
 import android.util.Log
@@ -472,8 +471,8 @@ class RecorderInCallService : InCallService(), RecorderThread.OnRecordingComplet
         status: RecorderThread.Status,
     ) {
         Log.i(TAG, "Recording completed: ${thread.threadIdCompat}: ${file?.redacted}: $status")
-        if (status == RecorderThread.Status.Succeeded && file != null) {
-            TranscriptionJobService.enqueue(this, file)
+        if (status is RecorderThread.Status.Succeeded && file != null) {
+            if (status.webDavTranscribes != true) TranscriptionJobService.enqueue(this, file)
         }
         handler.post {
             onRecorderExited(thread)
@@ -485,11 +484,14 @@ class RecorderInCallService : InCallService(), RecorderThread.OnRecordingComplet
             }
 
             when (status) {
-                RecorderThread.Status.Succeeded -> {
+                is RecorderThread.Status.Succeeded -> {
                     notifications.notifyRecordingSuccess(file!!, additionalFiles)
-                }
-                RecorderThread.Status.QueuedForWebDav -> {
-                    if (getSystemService(UserManager::class.java).isUserUnlocked) {
+                    if (!prefs.isDirectBoot && prefs.isDeviceProtectedRecording(file.uri)) {
+                        runCatching {
+                            startService(Intent(this, DirectBootMigrationService::class.java))
+                        }.onFailure { Log.w(TAG, "Could not resume direct boot migration", it) }
+                    }
+                    if (status.webDavTranscribes != null) {
                         notifications.notifyWebDavQueued()
                         WebDavQueue(this).schedule()
                     }

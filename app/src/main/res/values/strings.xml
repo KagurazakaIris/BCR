@@ -352,10 +352,7 @@
     <string name="webdav_test_network_failed">Could not communicate with the server</string>
     <string name="webdav_test_verified_cleanup_failed">Test upload passed. Cleanup could not be confirmed for %1$s (%2$s).</string>
     <string name="webdav_test_cleanup_failed">Upload test failed. Could not remove test file %1$s (%2$s).</string>
-    <string name="webdav_status_pending">Waiting to upload: %d</string>
-    <string name="webdav_status_failed">With upload errors: %d</string>
     <string name="webdav_status_failed_file">File with an error: %s</string>
-    <string name="webdav_status_previous_destination">Waiting for the previous URL and username: %d</string>
     <string name="webdav_status_error_verification">Remote file verification failed</string>
     <string name="webdav_status_error_tls">TLS connection verification failed</string>
     <string name="webdav_status_error_local">Local file error</string>
@@ -375,4 +372,28 @@
     <string name="webdav_notification_failure">WebDAV archive blocked</string>
     <string name="webdav_notification_queue_error">Could not queue recording for WebDAV</string>
     <string name="webdav_notification_recovered">Interrupted recordings saved in WebDAV recovery</string>
+
+    <string name="webdav_uploads_title">WebDAV uploads</string>
+    <string name="webdav_uploads_empty_title">No uploads</string>
+    <string name="webdav_uploads_load_failed">Could not load uploads</string>
+    <string name="webdav_uploads_untitled">Recording</string>
+    <string name="webdav_uploads_state_waiting_transcription">Waiting for transcription</string>
+    <string name="webdav_uploads_state_queued">Queued</string>
+    <string name="webdav_uploads_state_checking">Checking remote file</string>
+    <string name="webdav_uploads_state_uploading">Uploading</string>
+    <string name="webdav_uploads_state_retrying">Waiting to retry</string>
+    <string name="webdav_uploads_state_failed">Failed</string>
+    <string name="webdav_uploads_state_paused">Paused</string>
+    <string name="webdav_uploads_state_other_destination">Different WebDAV directory</string>
+    <string name="webdav_uploads_state_completed">Completed</string>
+    <string name="webdav_uploads_file_of">File %1$d of %2$d</string>
+    <string name="webdav_uploads_percent">%1$d%%</string>
+    <string name="webdav_uploads_created">Added %s</string>
+    <string name="webdav_uploads_retry_one">Retry</string>
+    <string name="webdav_uploads_retry_failed">Could not retry upload</string>
+    <string name="webdav_uploads_error_timeout">Connection timed out</string>
+    <string name="webdav_uploads_error_network">Network error</string>
+    <string name="webdav_uploads_error_io">File access error</string>
+    <string name="webdav_uploads_transcription_disabled">Offline transcription is off</string>
+    <string name="webdav_uploads_local_transcript_failed">Could not save the transcript beside the local recording</string>
 </resources>

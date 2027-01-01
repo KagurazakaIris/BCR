@@ -7,6 +7,7 @@ package com.chiller3.bcr
 
 import android.app.Service
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -20,6 +21,8 @@ import com.chiller3.bcr.output.OutputDirUtils
 import com.chiller3.bcr.output.OutputFile
 import com.chiller3.bcr.output.OutputFilenameGenerator
 import com.chiller3.bcr.transcription.TranscriptionJobService
+import com.chiller3.bcr.webdav.WebDavQueue
+import com.chiller3.bcr.webdav.WebDavRecording
 import java.io.File
 
 class DirectBootMigrationService : Service() {
@@ -74,8 +77,15 @@ class DirectBootMigrationService : Service() {
         override fun redact(msg: String): String = OutputFilenameGenerator.redactTruncate(msg)
     }
     private lateinit var dirUtils: OutputDirUtils
-    private var ranOnce = false
-    private val thread = Thread {
+    private var migrating = false
+    private var rescanRequested = false
+
+    private fun startMigration() {
+        migrating = true
+        Thread(::runMigration, TAG).start()
+    }
+
+    private fun runMigration() {
         try {
             migrateFiles()
         } catch (e: Exception) {
@@ -90,7 +100,13 @@ class DirectBootMigrationService : Service() {
             onFailure(message)
         } finally {
             handler.post {
-                tryStop()
+                migrating = false
+                if (rescanRequested) {
+                    rescanRequested = false
+                    startMigration()
+                } else {
+                    stopSelf()
+                }
             }
         }
     }
@@ -107,26 +123,13 @@ class DirectBootMigrationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!ranOnce) {
-            ranOnce = true
-            startThread()
+        if (migrating) {
+            rescanRequested = true
         } else {
-            tryStop()
+            startMigration()
         }
 
         return START_NOT_STICKY
-    }
-
-    private fun startThread() {
-        Log.i(TAG, "Starting direct boot file migration")
-        thread.start()
-    }
-
-    private fun tryStop() {
-        if (!thread.isAlive) {
-            Log.d(TAG, "Stopping service")
-            stopSelf()
-        }
     }
 
     private fun migrateFiles() {
@@ -148,6 +151,7 @@ class DirectBootMigrationService : Service() {
         val ungrouped = ArrayDeque<FileInfo>()
 
         for (file in filesToMove) {
+            if (WebDavRecording.isDeferredUploadMarker(file)) continue
             // This is used for actual file creation with SAF.
             val (baseName, extension) = splitKnownExtension(file.name)
             val mimeType = mimeTypeForExtension(extension) ?: FALLBACK_MIME_TYPE
@@ -200,6 +204,13 @@ class DirectBootMigrationService : Service() {
         for ((prefix, group) in byPrefix) {
             var notifySuccess = prefix != null
             val groupFiles = ArrayDeque<OutputFile>()
+            val originalAudio = group.firstOrNull { it.mime.isAudio }?.file
+            if (originalAudio != null && RecorderThread.isActiveOutput(Uri.fromFile(originalAudio))) {
+                continue
+            }
+            val upload = originalAudio?.let(WebDavRecording::deferredUpload)
+            val recordedDestination = runCatching { upload?.readFully()?.decodeToString() }.getOrNull()
+                ?.takeIf { it.isNotEmpty() }
 
             for (fileInfo in group) {
                 try {
@@ -225,11 +236,10 @@ class DirectBootMigrationService : Service() {
                 }
             }
 
-            if (notifySuccess) {
-                // This is not perfect, but it's good enough. A file may exist even though the
-                // recording failed. In this scenario, the user would see the failure notification
-                // from the recorder thread and a success notification from us moving the file.
-                onSuccess(groupFiles.removeFirst(), groupFiles)
+            val migratedAudio = groupFiles.firstOrNull()?.takeIf { it.mimeType.startsWith("audio/") }
+            if (migratedAudio != null) {
+                onRecordingMigrated(migratedAudio, groupFiles.drop(1), recordedDestination, notifySuccess)
+                upload?.delete()
             }
         }
 
@@ -240,10 +250,24 @@ class DirectBootMigrationService : Service() {
         }
     }
 
-    private fun onSuccess(file: OutputFile, additionalFiles: List<OutputFile>) {
-        TranscriptionJobService.enqueue(this, file)
+    private fun onRecordingMigrated(
+        file: OutputFile,
+        additionalFiles: List<OutputFile>,
+        recordedDestination: String?,
+        notifySuccess: Boolean,
+    ) {
+        val webDavTranscribes = recordedDestination?.let {
+            WebDavRecording.enqueue(
+                this, file, additionalFiles.firstOrNull { it.mimeType == RecorderThread.MIME_METADATA }, it,
+            )
+        }
+        if (webDavTranscribes != true) TranscriptionJobService.enqueue(this, file)
         handler.post {
-            notifications.notifyRecordingSuccess(file, additionalFiles)
+            if (notifySuccess) notifications.notifyRecordingSuccess(file, additionalFiles)
+            if (webDavTranscribes != null) {
+                notifications.notifyWebDavQueued()
+                WebDavQueue(this).schedule()
+            }
         }
     }
 

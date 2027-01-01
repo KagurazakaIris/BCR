@@ -55,7 +55,7 @@ Stereo can separate the two sides of a call on some devices. This is known to wo
 
 ## Recording library
 
-Open **Recordings** from the main screen to play local recordings, view call details and transcripts, or rename and delete files. Calls appear with their saved details when metadata is available; older recordings without metadata still appear by filename. You can request offline transcription for one recording, selected recordings, or the entire library once the model is installed. When renaming or deleting audio, you can explicitly include the matching metadata and transcript. The library reads the selected output directory and BCR's fallback directory. Recordings already archived to WebDAV are stored on the server.
+Open **Recordings** from the main screen to play local recordings, view call details and transcripts, or rename and delete files. Calls appear with their saved details when metadata is available; older recordings without metadata still appear by filename. You can request offline transcription for one recording, selected recordings, or the entire library once the model is installed. When renaming or deleting audio, you can explicitly include the matching metadata and transcript. The library reads the selected output directory and BCR's fallback directory. Uploading to WebDAV does not remove a recording from the local library.
 
 Search the local library by transcript content or phone number. Search is case-insensitive and supports multiple keywords; filenames, paths, and contact names are not searched. Select-all and batch transcription apply only to the current results. When selected recordings already have transcripts, BCR asks whether to overwrite all of them or skip the existing transcripts. Batch TinyASR transcription can run up to three jobs in parallel; Qwen3-ASR runs one job at a time.
 
@@ -79,7 +79,7 @@ BCR is direct boot aware, meaning that it's capable of running and recording cal
 
 However, if the device is unlocked before the call ends, then none of these limitations apply.
 
-The output directory is not available before the device is unlocked for the first time. BCR stores recordings internally and moves them to the output directory or processes the WebDAV queue after the first unlock.
+The output directory is not available before the device is unlocked for the first time. BCR stores recordings internally, then moves them to the local output directory and queues any WebDAV copies after the first unlock.
 
 ## WebDAV archiving
 
@@ -87,9 +87,9 @@ In **Output directory → WebDAV upload**, open **WebDAV upload directory** and 
 
 Select **Test upload** to check the URL and credentials entered in the form before saving. BCR uploads a small test file, reads it back, and tries to delete it. If the server disallows deletion, the result gives the test filename.
 
-BCR queues new, completed recordings and their JSON metadata in private storage. If offline transcription is enabled, BCR finishes the transcript on the device before uploading the recording and its `*.transcript.txt` file. A transcription failure keeps the recording in the queue; select **Retry uploads** in the WebDAV settings to try again. Uploads use the final filenames, and BCR reads each file back to verify SHA-256 before removing the local copies. Uploads wait for network access and for the first device unlock. Archiving does not upload old recordings or debug logs. **Local recording retention** controls cleanup of recordings saved locally and does not apply to the upload queue. The server controls retention of uploaded files.
+BCR saves recordings to the local output directory and queues separate copies for WebDAV. If offline transcription is enabled, BCR finishes the transcript on the device and includes it in the upload. BCR reads files back to verify SHA-256 before removing the private upload copies. **Local recording retention** governs the local library independently of uploading; the server controls retention of uploaded files. Uploads wait for network access and for the first device unlock. Archiving does not upload the existing library or debug logs.
 
-The WebDAV settings show how many recordings are waiting to upload and flag any upload errors. If the server already has a different file at the upload path, BCR keeps the local recording instead of replacing the remote file. Resolve the conflict on the server and select **Retry uploads**. Disabling archiving leaves queued recordings on the device. Changing the destination does not send those recordings to the new server; restore the previous directory URL and username to resume them. Recordings interrupted before they could enter the queue can be recovered to `WebDAV recovery` in the default local storage directory.
+Open **WebDAV uploads** in the **WebDAV upload** section or tap a WebDAV notification to view pending and recent uploads, file progress, and error reasons. You can retry individual failed uploads or retry them together. If the server already has a different file at the upload path, BCR keeps the queued copy and reports a verification error. Resolve the conflict on the server before retrying. Disabling archiving leaves queued copies on the device. Changing the destination does not send those recordings to the new server; restore the previous directory URL and username to resume them. Pending recordings from older versions that were only in the private queue are recovered to local storage.
 
 ## Permissions
 

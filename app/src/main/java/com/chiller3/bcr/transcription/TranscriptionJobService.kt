@@ -12,7 +12,6 @@ import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -23,7 +22,6 @@ import android.os.Process
 import android.os.UserManager
 import android.util.AtomicFile
 import android.util.Log
-import androidx.core.net.toFile
 import androidx.core.net.toUri
 import com.chiller3.bcr.Notifications
 import com.chiller3.bcr.Preferences
@@ -654,9 +652,10 @@ class TranscriptionJobService : JobService() {
             } catch (_: Exception) {
             }
             return try {
-                TranscriptionTaskStore(context).list().any { task ->
-                    task.kind == TaskKind.LOCAL && task.isActive && task.sourceUri == value
-                }
+                value in WebDavQueue(context).pendingLocalTranscriptionUris() ||
+                    TranscriptionTaskStore(context).list().any { task ->
+                        task.isVisibleInActiveScreen && task.sourceUri == value
+                    }
             } catch (_: Exception) {
                 false
             }
@@ -775,8 +774,7 @@ class TranscriptionJobService : JobService() {
             val app = context.applicationContext
             val prefs = Preferences(app)
             if (!TranscriptionModel.isTranscriptionEnabled(app) || !isUnlocked(app)) return
-            if (file.uri.scheme == ContentResolver.SCHEME_FILE &&
-                file.uri.toFile().startsWith(prefs.directBootCompletedDir)) return
+            if (prefs.isDeviceProtectedRecording(file.uri)) return
 
             try {
                 TranscriptionModel.refresh(app)
@@ -839,8 +837,9 @@ class TranscriptionJobService : JobService() {
                 val occupied = pendingJobs.mapTo(HashSet()) { it.id }
                 tasks.mapNotNullTo(occupied) { it.jobId }
                 val activeUris = tasks.asSequence()
-                    .filter { it.kind == TaskKind.LOCAL && it.isActive }
+                    .filter { it.isVisibleInActiveScreen }
                     .mapNotNull { it.sourceUri }.toMutableSet()
+                activeUris.addAll(WebDavQueue(app).pendingLocalTranscriptionUris())
                 pendingJobs.asSequence().filter { it.service == component }
                     .mapNotNull { it.extras.getString(TRANSCRIPTION_URI_EXTRA) }
                     .toCollection(activeUris)
@@ -1058,10 +1057,10 @@ class TranscriptionJobService : JobService() {
             val scheduler = app.getSystemService(JobScheduler::class.java)
             val component = ComponentName(app, TranscriptionJobService::class.java)
             val duplicateTask = store.list().any { other ->
-                other.kind == TaskKind.LOCAL && other.id != taskId && other.isActive &&
+                other.id != taskId && other.isVisibleInActiveScreen &&
                     other.sourceUri == uriString
             }
-            if (duplicateTask) return false
+            if (duplicateTask || uriString in WebDavQueue(app).pendingLocalTranscriptionUris()) return false
             val duplicateJob = try {
                 scheduler.allPendingJobs.any { job ->
                     job.service == component && job.id != jobId &&

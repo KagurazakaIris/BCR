@@ -19,7 +19,7 @@ BCR (Iris) uses its own application and module ID (`io.github.kagurazakairis.bcr
 | Automatic recording | Use recording rules, choose your audio format and storage directory, and capture calls before the first unlock after reboot. |
 | [Recording library](docs/USER-GUIDE.md#recording-library) | Play recordings, view call details, manage files, and search by phone number or transcript text. |
 | [Offline transcription](docs/USER-GUIDE.md#offline-transcription) | Use Qwen3-ASR-0.6B or TinyASR to transcribe new recordings automatically or select existing recordings for individual or batch jobs. Audio stays on the device during transcription. |
-| [WebDAV archiving](docs/USER-GUIDE.md#webdav-archiving) | Send new recordings, metadata, and available transcripts to your WebDAV server over HTTPS. BCR verifies the uploaded files before removing their local copies. |
+| [WebDAV archiving](docs/USER-GUIDE.md#webdav-archiving) | Keep recordings in your local library and send verified copies, metadata, and available transcripts to WebDAV. View progress and retry failures in Uploads. |
 
 ## Usage
 

@@ -643,14 +643,18 @@ internal object TranscriptionTasks {
             val label = snapshot.label ?: existing?.label
             val derived = when {
                 snapshot.error != null -> {
+                    val chunks = existing?.chunksDone ?: if (snapshot.checkpointPresent) {
+                        queue.readTranscriptionCheckpointChunks(snapshot.id)
+                    } else {
+                        null
+                    }
                     val sameFailure = existing != null &&
                         existing.status == TaskStatus.FAILED &&
                         existing.errorCode == snapshot.error &&
                         existing.label == label &&
-                        existing.chunksDone == null &&
-                        existing.chunksTotal == null
+                        existing.chunksDone == chunks
                     if (sameFailure) {
-                        existing!!
+                        existing
                     } else {
                         TranscriptionTask(
                             id = id,
@@ -662,6 +666,8 @@ internal object TranscriptionTasks {
                             finishedAt = existing?.finishedAt ?: now,
                             label = label,
                             errorCode = snapshot.error,
+                            chunksDone = chunks,
+                            chunksTotal = existing?.chunksTotal,
                         )
                     }
                 }
@@ -669,7 +675,7 @@ internal object TranscriptionTasks {
                     val running = existing != null && existing.status == TaskStatus.RUNNING &&
                         (transcriptionAlive != false || now - existing.updatedAt <= STALE_GRACE_MS)
                     if (running) {
-                        existing!!.copy(label = label)
+                        existing.copy(label = label)
                     } else {
                         val chunks = existing?.chunksDone ?: if (snapshot.checkpointPresent) {
                             queue.readTranscriptionCheckpointChunks(snapshot.id)
@@ -686,7 +692,7 @@ internal object TranscriptionTasks {
                             existing.fileIndex == null &&
                             existing.fileCount == null
                         if (queued) {
-                            existing!!
+                            existing
                         } else {
                             TranscriptionTask(
                                 id = id,
@@ -705,7 +711,7 @@ internal object TranscriptionTasks {
                 else -> {
                     val running = existing != null && existing.status == TaskStatus.RUNNING
                     if (snapshot.uploadActive && running) {
-                        existing!!.copy(label = label)
+                        existing.copy(label = label)
                     } else {
                         val queued = existing != null &&
                             existing.status == TaskStatus.QUEUED &&
@@ -718,7 +724,7 @@ internal object TranscriptionTasks {
                             existing.decodedSamples == null &&
                             existing.chunkIndex == null
                         if (queued) {
-                            existing!!
+                            existing
                         } else {
                             TranscriptionTask(
                                 id = id,
@@ -732,6 +738,11 @@ internal object TranscriptionTasks {
                         }
                     }
                 }
+            }.let {
+                it.copy(
+                    sourceUri = snapshot.sourceUri ?: existing?.sourceUri,
+                    sourcePath = snapshot.sourcePath ?: existing?.sourcePath,
+                )
             }
             retryableWebDav[id] = snapshot.retryable
             if (existing == null) {

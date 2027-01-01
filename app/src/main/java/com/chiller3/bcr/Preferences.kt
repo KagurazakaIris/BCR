@@ -6,6 +6,7 @@
 package com.chiller3.bcr
 
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -16,6 +17,7 @@ import android.os.UserManager
 import android.provider.DocumentsContract
 import android.util.Log
 import androidx.core.content.edit
+import androidx.core.net.toFile
 import androidx.core.net.toUri
 import androidx.preference.PreferenceManager
 import com.chiller3.bcr.extension.DOCUMENTSUI_AUTHORITY
@@ -160,16 +162,23 @@ class Preferences(initialContext: Context) {
     /** Target output directory in the BFU state. */
     val directBootCompletedDir: File = File(context.filesDir, "completed")
 
+    internal fun isDeviceProtectedRecording(uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_FILE) return false
+        val file = uri.toFile()
+        return file.startsWith(directBootInProgressDir) || file.startsWith(directBootCompletedDir)
+    }
+
     /**
      * Get the default output directory. The directory should always be writable and is suitable for
      * use as a fallback. In the BFU state, this returns the internal app directory backed by
      * device-protected storage, which is not accessible by the user.
      */
-    val defaultOutputDir: File = if (isDirectBoot) {
-        directBootInProgressDir
-    } else {
-        context.getExternalFilesDir(null)!!
-    }
+    val defaultOutputDir: File
+        get() = if (isDirectBoot) {
+            directBootInProgressDir
+        } else {
+            context.getExternalFilesDir(null)!!
+        }
 
     /**
      * The user-specified output directory.

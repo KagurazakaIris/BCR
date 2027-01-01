@@ -10,7 +10,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
@@ -21,11 +20,10 @@ import android.os.VibratorManager
 import android.util.Log
 import androidx.annotation.MainThread
 import androidx.annotation.StringRes
-import androidx.core.net.toFile
 import com.chiller3.bcr.extension.formattedString
 import com.chiller3.bcr.output.OutputFile
-import com.chiller3.bcr.settings.OutputDirectoryActivity
 import com.chiller3.bcr.settings.SettingsActivity
+import com.chiller3.bcr.webdav.WebDavUploadsActivity
 
 class Notifications(
     private val context: Context,
@@ -192,18 +190,6 @@ class Notifications(
         }
     }
 
-    /** Check whether the file lives on device-protected storage. */
-    private fun isDeviceProtectedStorage(outputFile: OutputFile): Boolean {
-        if (outputFile.uri.scheme != ContentResolver.SCHEME_FILE) {
-            return false
-        }
-
-        val file = outputFile.uri.toFile()
-
-        return file.startsWith(prefs.directBootInProgressDir)
-                || file.startsWith(prefs.directBootCompletedDir)
-    }
-
     /**
      * Send a recording alert notification with the given [title].
      *
@@ -253,7 +239,7 @@ class Notifications(
             }
             setSmallIcon(R.drawable.ic_launcher_quick_settings)
 
-            if (file != null && !isDeviceProtectedStorage(file)) {
+            if (file != null && !prefs.isDeviceProtectedRecording(file.uri)) {
                 // It is not possible to grant access to SAF URIs to other applications
                 val wrappedUri = RecorderProvider.fromOrigUri(file.uri)
 
@@ -341,7 +327,7 @@ class Notifications(
      * the user cannot act on it in any meaningful way.
      */
     fun notifyRecordingSuccess(file: OutputFile, additionalFiles: List<OutputFile>) {
-        if (isDeviceProtectedStorage(file)) {
+        if (prefs.isDeviceProtectedRecording(file.uri)) {
             return
         }
         sendRecordingNotification(
@@ -395,7 +381,7 @@ class Notifications(
 
     private fun webDavNotification(@StringRes title: Int, channel: String): Notification.Builder {
         val pendingIntent = PendingIntent.getActivity(context, 0,
-            Intent(context, OutputDirectoryActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            Intent(context, WebDavUploadsActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(context, channel)
             .setContentTitle(context.getString(title))
             .setSmallIcon(R.drawable.ic_launcher_quick_settings)

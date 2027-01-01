@@ -5,6 +5,7 @@
 
 package com.chiller3.bcr.settings
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -25,9 +26,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import com.chiller3.bcr.Preferences
 import com.chiller3.bcr.R
 import com.chiller3.bcr.extension.DOCUMENTSUI_AUTHORITY
@@ -46,16 +44,14 @@ import com.chiller3.bcr.ui.SwitchPreference
 import com.chiller3.bcr.ui.theme.AppTheme
 import com.chiller3.bcr.webdav.WebDavQueue
 import com.chiller3.bcr.webdav.WebDavSettings
+import com.chiller3.bcr.webdav.WebDavUploadsActivity
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 fun OutputDirectoryScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { Preferences(context) }
     val coroutineScope = rememberCoroutineScope()
     val webDavSaveFailed = stringResource(R.string.webdav_save_failed)
@@ -70,15 +66,8 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
 
     val webDavQueue = remember(context) { WebDavQueue(context.applicationContext) }
     var webDavSettings by remember { mutableStateOf<WebDavSettings?>(null) }
-    var webDavStatus by remember { mutableStateOf(WebDavStatus()) }
     var webDavLoaded by remember { mutableStateOf(false) }
     var webDavSaving by remember { mutableStateOf(false) }
-
-    fun updateWebDavState(settings: WebDavSettings?, summary: WebDavQueue.Summary) {
-        webDavSettings = settings
-        webDavStatus = summary.toWebDavStatus()
-        webDavLoaded = true
-    }
 
     suspend fun saveWebDavSettings(
         enabled: Boolean,
@@ -92,10 +81,10 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     webDavQueue.saveSettings(enabled, address, username, password)
-                    webDavQueue.readSettings() to webDavQueue.summary()
+                    webDavQueue.readSettings()
                 }
             }
-            result.onSuccess { (settings, summary) -> updateWebDavState(settings, summary) }
+            result.onSuccess { webDavSettings = it }
             if (result.isFailure) {
                 coroutineScope.launch { snackbarHostState.showSnackbar(webDavSaveFailed) }
             }
@@ -105,21 +94,11 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(webDavQueue, lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            WebDavQueue.changes.collectLatest {
-                while (true) {
-                    val (settings, summary) = withContext(Dispatchers.IO) {
-                        runCatching { webDavQueue.readSettings() to webDavQueue.summary() }
-                            .getOrElse { null to WebDavQueue.Summary(0, 0, 0, "local") }
-                    }
-                    updateWebDavState(settings, summary)
-                    // Transcription updates the queue from another process.
-                    if (summary.pending == 0) break
-                    delay(2_000)
-                }
-            }
+    LaunchedEffect(webDavQueue) {
+        webDavSettings = withContext(Dispatchers.IO) {
+            runCatching { webDavQueue.readSettings() }.getOrNull()
         }
+        webDavLoaded = true
     }
 
     val requestSafOutputDir = rememberLauncherForActivityResult(OpenPersistentDocumentTree()) { uri ->
@@ -170,7 +149,6 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
             webDavLoaded = webDavLoaded,
             webDavSaving = webDavSaving,
             webDavSettings = webDavSettings,
-            webDavStatus = webDavStatus,
             onWebDavSave = ::saveWebDavSettings,
             onWebDavEnabledChange = { enabled ->
                 val settings = webDavSettings
@@ -180,31 +158,13 @@ fun OutputDirectoryScreen(onBack: () -> Unit) {
                     }
                 }
             },
-            onWebDavRetry = {
-                coroutineScope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching {
-                            webDavQueue.retry()
-                            webDavQueue.readSettings() to webDavQueue.summary()
-                        }
-                    }
-                    result.onSuccess { (settings, summary) ->
-                        updateWebDavState(settings, summary)
-                    }
-                }
+            onWebDavUploads = {
+                context.startActivity(Intent(context, WebDavUploadsActivity::class.java))
             },
             contentPadding = params.contentPadding,
         )
     }
 }
-
-private fun WebDavQueue.Summary.toWebDavStatus() = WebDavStatus(
-    pending = this.pending,
-    blocked = this.blocked,
-    otherDestination = this.otherDestination,
-    error = this.error,
-    blockedFile = this.blockedFile,
-)
 
 private enum class WebDavDialogMode { EDIT_DESTINATION, ENABLE_UPLOAD }
 
@@ -222,10 +182,9 @@ private fun OutputDirectoryContent(
     webDavLoaded: Boolean = true,
     webDavSaving: Boolean = false,
     webDavSettings: WebDavSettings? = null,
-    webDavStatus: WebDavStatus = WebDavStatus(),
     onWebDavSave: suspend (Boolean, String, String, String) -> Boolean = { _, _, _, _ -> true },
     onWebDavEnabledChange: (Boolean) -> Unit = {},
-    onWebDavRetry: () -> Unit = {},
+    onWebDavUploads: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(),
 ) {
     val outputDirFormatted = remember(outputDir) { outputDir.formattedString }
@@ -302,13 +261,22 @@ private fun OutputDirectoryContent(
             Preference(
                 onClick = { webDavDialogMode = WebDavDialogMode.EDIT_DESTINATION },
                 enabled = canEditWebDav,
-                shapes = BetterSegmentedShapes.bottom(),
+                shapes = BetterSegmentedShapes.middle(),
                 title = { Text(text = stringResource(R.string.webdav_destination)) },
                 summary = {
                     Text(text = webDavAddress.ifEmpty {
                         stringResource(R.string.webdav_destination_unset)
                     })
                 },
+            )
+        }
+
+        item(key = "webdav_uploads") {
+            Preference(
+                onClick = onWebDavUploads,
+                enabled = webDavLoaded,
+                shapes = BetterSegmentedShapes.bottom(),
+                title = { Text(text = stringResource(R.string.webdav_uploads_title)) },
             )
         }
     }
@@ -321,9 +289,7 @@ private fun OutputDirectoryContent(
             initialAddress = webDavAddress,
             initialUsername = webDavSettings?.username.orEmpty(),
             initialPassword = webDavSettings?.password.orEmpty(),
-            status = webDavStatus,
             onSave = onWebDavSave,
-            onRetry = onWebDavRetry,
             onDismiss = {
                 webDavDialogMode = null
             },
