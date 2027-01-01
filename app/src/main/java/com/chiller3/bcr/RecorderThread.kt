@@ -580,7 +580,7 @@ class RecorderThread(
                 .also { stagedMetadata = it }
             dirUtils.openFile(metadataFile, write = true, truncate = true).use {
                 writeFully(it.fileDescriptor, metadataBytes, 0, metadataBytes.size)
-                if (stagingDirectory != null) Os.fsync(it.fileDescriptor)
+                Os.fsync(it.fileDescriptor)
             }
 
             var moveError: Exception? = null
@@ -604,6 +604,7 @@ class RecorderThread(
             stagedMetadata?.delete()
             return null
         } finally {
+            // Keep the staged JSON if final placement failed and the directory is not empty.
             localStaging?.delete()
         }
     }

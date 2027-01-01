@@ -241,9 +241,9 @@ class DirectBootMigrationService : Service() {
     }
 
     private fun onSuccess(file: OutputFile, additionalFiles: List<OutputFile>) {
+        TranscriptionJobService.enqueue(this, file)
         handler.post {
             notifications.notifyRecordingSuccess(file, additionalFiles)
-            TranscriptionJobService.enqueue(this, file)
         }
     }
 
