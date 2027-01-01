@@ -4,6 +4,14 @@
     Do not regenerate them against the fork or rewrite their attribution.
 -->
 
+### Version 4.4 — BCR (Iris) — 2027-01-01
+
+* Keep WebDAV-archived recordings in the local library. BCR verifies separate private upload copies and removes those copies after verification, while local copies and transcripts remain subject to local recording retention.
+* Recover pending recordings that older versions kept only in the private WebDAV queue into local storage.
+* Add a **WebDAV uploads** screen, accessible from WebDAV settings and upload notifications, with per-file progress, persisted error reasons, recent history, and retry for individual or all failed uploads.
+* Show upload progress and file counts in WebDAV notifications.
+* Confirm cleanup after ambiguous failures in WebDAV **Test upload** and show cleanup error details.
+
 ### Version 4.3 — BCR (Iris) — 2027-01-01
 
 * Separate local storage and WebDAV upload settings. Local recording retention controls on-device cleanup; the WebDAV server controls the retention of uploaded files.
