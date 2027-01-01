@@ -164,13 +164,18 @@ internal class RecordingsRepository(context: Context) {
     }
 
     /**
-     * Rename a recording and its physically paired metadata/transcript files.
+     * Rename a recording and, when [includeCompanions] is true, its paired metadata/transcript
+     * files.
      *
      * [name] is the new filename **stem without the audio extension**. Leading/trailing whitespace
      * is trimmed. For convenience, if [name] ends with the recording's current audio extension
      * (case-insensitively), that trailing extension is removed. The original audio extension is
      * always preserved. Names containing path separators, control characters, characters rejected
      * by Android's MediaProvider, or names that are too long are rejected.
+     *
+     * Only companions shown to and confirmed by the user are renamed. Companion mutation is
+     * skipped whenever multiple audio files share the same physical filename stem, and renaming
+     * to a stem already used by another audio file is rejected.
      *
      * Collisions with any existing audio, metadata, or transcript filename in the same directory
      * (case-insensitively) are rejected instead of overwriting the other file. If a transcription
@@ -179,50 +184,61 @@ internal class RecordingsRepository(context: Context) {
      *
      * On partial failure, already-renamed files are moved back to their original names on a
      * best-effort basis. The returned object contains the new audio URI/name and the renamed
-     * metadata and transcript URIs, if those files were present.
+     * metadata and transcript URIs, if those files were included. When [includeCompanions] is
+     * false, the returned metadata/transcript URIs are null because old companions remain at the
+     * old name.
      *
      * @throws IllegalArgumentException if [name] is invalid.
-     * @throws FileAlreadyExistsException if a target filename already exists.
+     * @throws FileAlreadyExistsException if a target filename or target audio stem already exists.
      * @throws RecordingTranscriptionPendingException if transcription is pending for the recording.
      * @throws IOException if the recording no longer exists or a rename fails.
      */
-    suspend fun rename(recording: LibraryRecording, name: String): LibraryRecording =
-        withContext(Dispatchers.IO) {
-            if (RecorderThread.isActiveOutput(recording.uri)) throw IOException("Recording is active")
-            val oldName = recording.name
-            val oldDot = oldName.lastIndexOf('.')
-            if (oldDot <= 0 || oldDot == oldName.length - 1) {
-                throw IllegalArgumentException("Recording has an invalid filename")
-            }
-            val oldStem = oldName.substring(0, oldDot)
-            val extension = oldName.substring(oldDot)
-            val newStem = normalizeRenameStem(extension, name)
-            val targetAudioName = newStem + extension
-            if (targetAudioName == oldName) {
-                return@withContext recording
-            }
-
-            when (recording.uri.scheme) {
-                ContentResolver.SCHEME_FILE -> renameLocal(
-                    recording,
-                    oldName,
-                    oldStem,
-                    newStem,
-                    targetAudioName,
-                )
-                ContentResolver.SCHEME_CONTENT -> renameContent(
-                    recording,
-                    oldName,
-                    oldStem,
-                    newStem,
-                    targetAudioName,
-                )
-                else -> throw IllegalArgumentException("Unsupported URI scheme")
-            }
+    suspend fun rename(
+        recording: LibraryRecording,
+        name: String,
+        includeCompanions: Boolean,
+    ): LibraryRecording = withContext(Dispatchers.IO) {
+        if (RecorderThread.isActiveOutput(recording.uri)) throw IOException("Recording is active")
+        val oldName = recording.name
+        val oldDot = oldName.lastIndexOf('.')
+        if (oldDot <= 0 || oldDot == oldName.length - 1) {
+            throw IllegalArgumentException("Recording has an invalid filename")
+        }
+        val oldStem = oldName.substring(0, oldDot)
+        val extension = oldName.substring(oldDot)
+        val newStem = normalizeRenameStem(extension, name)
+        val targetAudioName = newStem + extension
+        if (targetAudioName == oldName) {
+            return@withContext recording
         }
 
+        when (recording.uri.scheme) {
+            ContentResolver.SCHEME_FILE -> renameLocal(
+                recording,
+                oldName,
+                oldStem,
+                newStem,
+                targetAudioName,
+                includeCompanions,
+            )
+            ContentResolver.SCHEME_CONTENT -> renameContent(
+                recording,
+                oldName,
+                oldStem,
+                newStem,
+                targetAudioName,
+                includeCompanions,
+            )
+            else -> throw IllegalArgumentException("Unsupported URI scheme")
+        }
+    }
+
     /**
-     * Delete the audio file and its metadata and transcript files.
+     * Delete the audio file and, when [includeCompanions] is true, its paired metadata and
+     * transcript files.
+     *
+     * Only companions shown to and confirmed by the user are deleted. Companion deletion is
+     * skipped whenever multiple audio files share the same physical filename stem.
      *
      * A pending local transcription is cancelled first. The audio file is deleted before its
      * companion files so that if deleting the audio fails, metadata and transcripts are left
@@ -233,54 +249,105 @@ internal class RecordingsRepository(context: Context) {
      * @throws IOException if deleting the audio fails or one or more companion files could not be
      *   deleted.
      */
-    suspend fun delete(recording: LibraryRecording) = withContext(Dispatchers.IO) {
-        if (RecorderThread.isActiveOutput(recording.uri)) throw IOException("Recording is active")
-        val audio = inspectDeleteTarget(recording.uri)
-        if (audio == DeleteTarget.Missing) return@withContext
+    suspend fun delete(recording: LibraryRecording, includeCompanions: Boolean) =
+        withContext(Dispatchers.IO) {
+            if (RecorderThread.isActiveOutput(recording.uri)) throw IOException("Recording is active")
+            val audio = inspectDeleteTarget(recording.uri)
+            if (audio == DeleteTarget.Missing) return@withContext
 
-        // Inspect everything before deleting anything so a directory/symlink or inaccessible
-        // target aborts the operation without touching the audio file.
-        val companions = companionUris(recording).map(::inspectDeleteTarget)
+            // Inspect everything before deleting anything so a directory/symlink or inaccessible
+            // target aborts the operation without touching the audio file.
+            val companions = companionUris(recording, includeCompanions).map(::inspectDeleteTarget)
 
-        TranscriptionJobService.cancelPending(appContext, recording.uri)
-        // Delete audio first. A failure here leaves the companion files untouched.
-        deleteTarget(audio)
+            TranscriptionJobService.cancelPending(appContext, recording.uri)
+            // Delete audio first. A failure here leaves the companion files untouched.
+            deleteTarget(audio)
 
-        val failures = ArrayList<Exception>()
-        for (target in companions) {
-            try {
-                deleteTarget(target)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failures.add(e)
+            val failures = ArrayList<Exception>()
+            for (target in companions) {
+                try {
+                    deleteTarget(target)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failures.add(e)
+                }
+            }
+            if (failures.isNotEmpty()) {
+                val error = IOException(
+                    "Recording was deleted, but some companion files could not be deleted")
+                failures.forEach(error::addSuppressed)
+                throw error
             }
         }
-        if (failures.isNotEmpty()) {
-            val error = IOException(
-                "Recording was deleted, but some companion files could not be deleted")
-            failures.forEach(error::addSuppressed)
-            throw error
-        }
-    }
 
-    private fun companionUris(recording: LibraryRecording): List<Uri> {
-        val stem = recording.name.substringBeforeLast('.')
+    private fun companionUris(
+        recording: LibraryRecording,
+        includeCompanions: Boolean,
+    ): List<Uri> {
+        if (!includeCompanions) return emptyList()
+        val stem = recording.name.substringBeforeLast('.', "")
+        if (stem.isEmpty()) return emptyList()
         val names = listOf("$stem$METADATA_SUFFIX", "$stem$TRANSCRIPT_SUFFIX")
         return if (recording.uri.scheme == ContentResolver.SCHEME_FILE) {
             val parent = recording.uri.toFile().parentFile ?: throw IOException("Missing parent")
             val children = parent.listFiles()?.associateBy { it.name }
                 ?: throw IOException("Could not list recording directory")
             if (audioStemCounts(children.keys)[stem] != 1) return emptyList()
-            names.mapNotNull { name -> children[name]?.let(Uri::fromFile) }
+            selectedLocalCompanionFiles(recording, children).map(Uri::fromFile)
         } else {
             val tree = treeUriOfDocument(recording.uri)
             val docId = DocumentsContract.getDocumentId(recording.uri)
             val children = findContentParent(tree, docId).children
                 .filterNot { it.isDirectory }.associateBy { it.name }
             if (audioStemCounts(children.keys)[stem] != 1) return emptyList()
-            names.mapNotNull { name -> children[name]?.uri }.distinct()
+            val selectedIds = selectedContentCompanionIds(recording)
+            names.mapNotNull { name ->
+                children[name]?.takeIf { it.docId in selectedIds }?.uri
+            }.distinct()
         }
+    }
+
+    private fun selectedContentCompanionIds(recording: LibraryRecording): Set<String> {
+        val ids = HashSet<String>()
+        for (uri in listOfNotNull(recording.metadataUri, recording.transcriptUri)) {
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT) continue
+            try {
+                ids.add(DocumentsContract.getDocumentId(uri))
+            } catch (_: Exception) {
+            }
+        }
+        return ids
+    }
+
+    private fun selectedLocalCompanionFiles(
+        recording: LibraryRecording,
+        childrenByName: Map<String, File>,
+    ): List<File> {
+        val stem = recording.name.substringBeforeLast('.', "")
+        if (stem.isEmpty()) return emptyList()
+        val result = ArrayList<File>()
+        val candidates = listOf(
+            recording.metadataUri to "$stem$METADATA_SUFFIX",
+            recording.transcriptUri to "$stem$TRANSCRIPT_SUFFIX",
+        )
+        for ((uri, name) in candidates) {
+            if (uri == null || uri.scheme != ContentResolver.SCHEME_FILE) continue
+            val child = childrenByName[name] ?: continue
+            if (child.isDirectory || isSymbolicLink(child) || !child.isFile) continue
+            val selected = try {
+                uri.toFile()
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val same = try {
+                selected.canonicalFile == child.canonicalFile
+            } catch (_: Exception) {
+                selected.absolutePath == child.absolutePath
+            }
+            if (same) result.add(child)
+        }
+        return result
     }
 
     private data class ContentEntry(
@@ -603,6 +670,7 @@ internal class RecordingsRepository(context: Context) {
         oldStem: String,
         newStem: String,
         targetAudioName: String,
+        includeCompanions: Boolean,
     ): LibraryRecording {
         val source = recording.uri.toFile()
         if (source.name != oldName) throw IOException("Recording has changed")
@@ -624,14 +692,27 @@ internal class RecordingsRepository(context: Context) {
         val metaName = oldStem + METADATA_SUFFIX
         val transcriptName = oldStem + TRANSCRIPT_SUFFIX
         val uniqueStem = audioStemCounts(childrenByName.keys)[oldStem] == 1
-        val metaSource = childrenByName[metaName]?.takeIf {
-            uniqueStem && !isSymbolicLink(it) && it.isFile
+        val selectedCompanions = if (includeCompanions && uniqueStem) {
+            selectedLocalCompanionFiles(recording, childrenByName)
+        } else {
+            emptyList()
         }
-        val transcriptSource = childrenByName[transcriptName]?.takeIf {
-            uniqueStem && !isSymbolicLink(it) && it.isFile
-        }
+        val metaSource = selectedCompanions.firstOrNull { it.name == metaName }
+        val transcriptSource = selectedCompanions.firstOrNull { it.name == transcriptName }
         val targetMetaName = newStem + METADATA_SUFFIX
         val targetTranscriptName = newStem + TRANSCRIPT_SUFFIX
+
+        // Do not create a second audio file with an already-used physical stem. The read path
+        // intentionally refuses to associate companions when a stem is ambiguous, so allowing
+        // this would silently hide an existing recording's paired files.
+        if (children.any { candidate ->
+                candidate.name != oldName &&
+                    audioMimeTypeForName(candidate.name) != null &&
+                    candidate.name.substringBeforeLast('.') == newStem
+            }
+        ) {
+            throw FileAlreadyExistsException(targetAudioName)
+        }
 
         val sourceNames = buildSet {
             add(oldName)
@@ -700,6 +781,7 @@ internal class RecordingsRepository(context: Context) {
         oldStem: String,
         newStem: String,
         targetAudioName: String,
+        includeCompanions: Boolean,
     ): LibraryRecording {
         val treeUri = treeUriOfDocument(recording.uri)
         val audioDocId = try {
@@ -722,10 +804,26 @@ internal class RecordingsRepository(context: Context) {
         val metaName = oldStem + METADATA_SUFFIX
         val transcriptName = oldStem + TRANSCRIPT_SUFFIX
         val uniqueStem = audioStemCounts(filesByName.keys)[oldStem] == 1
-        val metaEntry = filesByName[metaName].takeIf { uniqueStem }
-        val transcriptEntry = filesByName[transcriptName].takeIf { uniqueStem }
+        val selectedDocIds = selectedContentCompanionIds(recording)
+        val metaEntry = filesByName[metaName]?.takeIf {
+            includeCompanions && uniqueStem && it.docId in selectedDocIds
+        }
+        val transcriptEntry = filesByName[transcriptName]?.takeIf {
+            includeCompanions && uniqueStem && it.docId in selectedDocIds
+        }
         val targetMetaName = newStem + METADATA_SUFFIX
         val targetTranscriptName = newStem + TRANSCRIPT_SUFFIX
+
+        // See renameLocal(): do not create an ambiguous duplicate audio stem.
+        if (parent.children.any { candidate ->
+                !candidate.isDirectory &&
+                    candidate.docId != audioEntry.docId &&
+                    audioMimeTypeForName(candidate.name) != null &&
+                    candidate.name.substringBeforeLast('.') == newStem
+            }
+        ) {
+            throw FileAlreadyExistsException(targetAudioName)
+        }
 
         val sourceDocIds = buildSet {
             add(audioEntry.docId)

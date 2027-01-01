@@ -150,6 +150,7 @@ class OutputDirUtils(private val context: Context, private val redactor: Redacto
                 }
             }
 
+            if (!targetFile.exists()) throw IOException("Copied recording no longer exists")
             sourceFile.delete()
         } catch (e: Exception) {
             targetFile.delete()
@@ -172,6 +173,7 @@ class OutputDirUtils(private val context: Context, private val redactor: Redacto
         targetTree: DocumentFile,
         targetPath: List<String>,
         mimeType: String,
+        onTargetCreated: (DocumentFile) -> Unit,
     ): DocumentFile {
         require(targetPath.isNotEmpty()) { "Target path must not be empty" }
 
@@ -183,6 +185,7 @@ class OutputDirUtils(private val context: Context, private val redactor: Redacto
         try {
             val targetFile = sourceFile.moveToDirectory(targetParent)
             if (targetFile != null) {
+                onTargetCreated(targetFile)
                 val hasExt = !MimeTypeMap.getSingleton()
                     .getExtensionFromMimeTypeCompat(mimeType)
                     .isNullOrEmpty()
@@ -211,7 +214,7 @@ class OutputDirUtils(private val context: Context, private val redactor: Redacto
                             redactor.redact(oldFilename) + " to "  + redactor.redact(newFilename))
                 }
 
-                return targetFile
+                return targetFile.also(onTargetCreated)
             } else {
                 Log.w(TAG, "Failed to efficiently move ${redactor.redact(sourceFile.uri)} to " +
                         redactor.redact(targetParent.uri))
@@ -222,7 +225,7 @@ class OutputDirUtils(private val context: Context, private val redactor: Redacto
                     "${redactor.redact(targetParent.uri)}: ${e.message}")
         }
 
-        val targetFile = createFile(targetTree, targetPath, mimeType)
+        val targetFile = createFile(targetTree, targetPath, mimeType).also(onTargetCreated)
         copyAndDelete(sourceFile, targetFile)
         return targetFile
     }
@@ -254,16 +257,17 @@ class OutputDirUtils(private val context: Context, private val redactor: Redacto
         sourceFile: DocumentFile,
         path: List<String>,
         mimeType: String,
+        onTargetCreated: (DocumentFile) -> Unit = {},
     ): DocumentFile {
         val userDir = prefs.outputDirOrDefault.toDocumentFile(context)
         val redactedSource = redactor.redact(sourceFile.uri)
 
         return try {
             val targetFile = try {
-                move(sourceFile, emptyList(), userDir, path, mimeType)
+                move(sourceFile, emptyList(), userDir, path, mimeType, onTargetCreated)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to move file; using fallback path", e)
-                move(sourceFile, emptyList(), userDir, getErrorFallbackPath(path), mimeType)
+                move(sourceFile, emptyList(), userDir, getErrorFallbackPath(path), mimeType, onTargetCreated)
             }
             val redactedTarget = redactor.redact(targetFile.uri)
 

@@ -23,10 +23,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -55,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -262,24 +265,22 @@ internal fun RecordingsScreen(
 
     if (details != null && showRenameDialog) {
         RenameRecordingDialog(
-            initialName = remember(details.recording.name) {
-                recordingStem(details.recording.name)
-            },
+            recording = details.recording,
             onDismiss = { showRenameDialog = false },
-            onConfirm = { name ->
+            onConfirm = { name, includeCompanions ->
                 showRenameDialog = false
-                viewModel.renameSelected(name)
+                viewModel.renameSelected(name, includeCompanions)
             },
         )
     }
 
     if (details != null && showDeleteDialog) {
         DeleteRecordingDialog(
-            recordingName = details.recording.name,
+            recording = details.recording,
             onDismiss = { showDeleteDialog = false },
-            onConfirm = {
+            onConfirm = { includeCompanions ->
                 showDeleteDialog = false
-                viewModel.deleteSelected()
+                viewModel.deleteSelected(includeCompanions)
             },
         )
     }
@@ -594,11 +595,13 @@ private fun SelectableTextSurface(
 
 @Composable
 private fun RenameRecordingDialog(
-    initialName: String,
+    recording: LibraryRecording,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
+    onConfirm: (String, Boolean) -> Unit,
 ) {
+    val initialName = recordingStem(recording.name)
     var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    var includeCompanions by rememberSaveable(recording.uri.toString()) { mutableStateOf(false) }
     val trimmed = name.trim()
     val isError = trimmed.isEmpty()
 
@@ -606,24 +609,27 @@ private fun RenameRecordingDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = stringResource(R.string.recordings_rename_title)) },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(text = stringResource(R.string.recordings_name_label)) },
-                singleLine = true,
-                isError = isError,
-                supportingText = if (isError) {
-                    {
-                        Text(text = stringResource(R.string.recordings_name_required))
-                    }
-                } else {
-                    null
-                },
-            )
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(text = stringResource(R.string.recordings_name_label)) },
+                    singleLine = true,
+                    isError = isError,
+                    supportingText = if (isError) {
+                        { Text(text = stringResource(R.string.recordings_name_required)) }
+                    } else {
+                        null
+                    },
+                )
+                CompanionFilesChoice(recording, includeCompanions) {
+                    includeCompanions = it
+                }
+            }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(trimmed) },
+                onClick = { onConfirm(trimmed, includeCompanions) },
                 enabled = !isError,
             ) {
                 Text(text = stringResource(R.string.recordings_save))
@@ -638,18 +644,54 @@ private fun RenameRecordingDialog(
 }
 
 @Composable
-private fun DeleteRecordingDialog(
-    recordingName: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
+private fun CompanionFilesChoice(
+    recording: LibraryRecording,
+    selected: Boolean,
+    onChange: (Boolean) -> Unit,
 ) {
+    val stem = recordingStem(recording.name)
+    val files = buildList {
+        if (recording.metadataUri != null) add("$stem.json")
+        if (recording.transcriptUri != null) add("$stem.transcript.txt")
+    }
+    if (files.isEmpty()) return
+
+    Row(
+        modifier = Modifier.fillMaxWidth().toggleable(value = selected, role = Role.Checkbox, onValueChange = onChange)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = selected, onCheckedChange = null)
+        Column(modifier = Modifier.padding(start = 12.dp)) {
+            Text(text = stringResource(R.string.recordings_include_companions))
+            for (name in files) {
+                Text(text = name, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeleteRecordingDialog(
+    recording: LibraryRecording,
+    onDismiss: () -> Unit,
+    onConfirm: (Boolean) -> Unit,
+) {
+    var includeCompanions by rememberSaveable(recording.uri.toString()) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = stringResource(R.string.recordings_delete_title)) },
-        text = { Text(text = stringResource(R.string.recordings_delete_message, recordingName)) },
+        text = {
+            Column {
+                Text(text = stringResource(R.string.recordings_delete_message, recording.name))
+                CompanionFilesChoice(recording, includeCompanions) {
+                    includeCompanions = it
+                }
+            }
+        },
         confirmButton = {
             TextButton(
-                onClick = onConfirm,
+                onClick = { onConfirm(includeCompanions) },
                 colors = ButtonDefaults.textButtonColors(
                     contentColor = MaterialTheme.colorScheme.error,
                 ),

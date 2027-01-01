@@ -35,7 +35,8 @@
     <string name="recordings_delete">Delete</string>
     <string name="recordings_delete_failed">Could not delete recording</string>
     <string name="recordings_delete_title">Delete recording?</string>
-    <string name="recordings_delete_message">Delete “%1$s” and its associated metadata and transcript?</string>
+    <string name="recordings_delete_message">Delete “%1$s”?</string>
+    <string name="recordings_include_companions">Include these matching files</string>
     <string name="recordings_delete_confirm">Delete</string>
     <string name="recordings_cancel">Cancel</string>
     <string name="recordings_save">Save</string>

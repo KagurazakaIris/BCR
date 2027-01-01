@@ -61,12 +61,14 @@ class TranscriptionJobService : JobService() {
                     }
                 }
             } catch (_: InterruptedIOException) {
-                // The scheduler can stop us between chunks. The checkpoint stays available.
+                // The scheduler can stop us between chunks. The checkpoint stays available,
+                // except when the task was explicitly cancelled from the task list.
                 if (!webDav) {
+                    val taskId = localTaskId(params.jobId)
                     if (cancelled.get()) {
-                        markLocalQueued(localTaskId(params.jobId), params.jobId)
+                        markLocalQueued(taskId, params.jobId)
                     } else {
-                        markLocalFailed(localTaskId(params.jobId), "interrupted")
+                        markLocalFailed(taskId, "interrupted")
                         notifyResult(params.jobId, null)
                     }
                 }
@@ -88,15 +90,17 @@ class TranscriptionJobService : JobService() {
                     notifyResult(params.jobId, null)
                 }
             } finally {
+                if (!webDav &&
+                    TranscriptionTasks.get(this, localTaskId(params.jobId))?.status == TaskStatus.CANCELLED
+                ) {
+                    transcriptionCheckpoint(this, params.jobId).delete()
+                }
                 handler.post {
                     if (stopped[params.jobId] === cancelled) {
                         stopped.remove(params.jobId)
-                        if (!webDav) transcriptionCheckpoint(this, params.jobId).delete()
+                        // Checkpoints are cleared only after completion or explicit cancellation.
+                        // Failures and scheduler stops keep them so retry/resume can continue.
                         jobFinished(params, retry && params.jobId != WEBDAV_RECOVERY)
-                    } else if (!webDav &&
-                        getSystemService(JobScheduler::class.java).getPendingJob(params.jobId) == null
-                    ) {
-                        transcriptionCheckpoint(this, params.jobId).delete()
                     }
                 }
             }
@@ -131,6 +135,7 @@ class TranscriptionJobService : JobService() {
             ?: throw IllegalStateException("Could not locate the recording's output folder")
         if (output.existing() != null) {
             markLocalCompleted(taskId)
+            transcriptionCheckpoint(this, params.jobId).delete()
             return
         }
 
@@ -152,9 +157,23 @@ class TranscriptionJobService : JobService() {
             throw IOException("Could not publish the transcript")
         }
         markLocalCompleted(taskId)
+        transcriptionCheckpoint(this, params.jobId).delete()
         if (result != null) {
             notifyResult(params.jobId, result.uri)
         }
+    }
+
+    private fun loadLocalCheckpoint(checkpoint: AtomicFile): LocalCheckpoint {
+        val raw = try {
+            checkpoint.readFully().toString(Charsets.UTF_8)
+        } catch (_: FileNotFoundException) {
+            return LocalCheckpoint(0, "")
+        }
+        val parsed = parseLocalCheckpoint(raw)
+        if (parsed != null) return parsed
+        Log.w(TAG, "Discarding corrupt transcription checkpoint")
+        runCatching { checkpoint.delete() }
+        return LocalCheckpoint(0, "")
     }
 
     private fun transcribeWebDav(stopped: () -> Boolean): Boolean {
@@ -180,21 +199,20 @@ class TranscriptionJobService : JobService() {
         taskId: String,
         stopped: () -> Boolean,
     ): String {
-        val progress = try {
-            JSONObject(checkpoint.readFully().toString(Charsets.UTF_8))
-        } catch (_: FileNotFoundException) {
-            JSONObject()
-        }
-        val completed = progress.optInt("chunks").coerceAtLeast(0)
-        if (completed > 0) {
-            updateTask(taskId) {
-                it.copy(
-                    chunksDone = maxOf(it.chunksDone ?: 0, completed),
+        val progress = loadLocalCheckpoint(checkpoint)
+        val completed = progress.chunks
+        val savedChunks = completed.takeIf { it > 0 }
+        updateTask(taskId) { current ->
+            if (current.chunksDone == savedChunks) {
+                current
+            } else {
+                current.copy(
+                    chunksDone = savedChunks,
                     updatedAt = System.currentTimeMillis(),
                 )
             }
         }
-        val transcript = StringBuilder(progress.optString("text"))
+        val transcript = StringBuilder(progress.text)
         var chunks = 0
         var model: QwenAsr? = null
         var totalChunks: Int? = null
@@ -323,7 +341,6 @@ class TranscriptionJobService : JobService() {
                     jobId = current.jobId ?: jobId,
                     chunkIndex = null,
                     decodedSamples = null,
-                    totalSamples = null,
                     fileIndex = null,
                     fileCount = null,
                 )
@@ -589,6 +606,7 @@ class TranscriptionJobService : JobService() {
                 transcriptionCheckpoint(context, jobId).delete()
             }
             val now = System.currentTimeMillis()
+            val savedChunks = readLocalCheckpointChunks(context, jobId)
             var claimed = false
             val updated = TranscriptionTasks.modify(
                 context,
@@ -599,25 +617,12 @@ class TranscriptionJobService : JobService() {
                 defaultSourceUri = uriString,
                 defaultSourcePath = path,
             ) { current ->
-                if (current.status != TaskStatus.FAILED && current.status != TaskStatus.CANCELLED) {
-                    current
-                } else {
+                val retried = retryLocalTask(current, savedChunks, now)
+                if (retried != null) {
                     claimed = true
-                    current.copy(
-                        status = TaskStatus.QUEUED,
-                        stage = TaskStage.QUEUED,
-                        errorCode = null,
-                        startedAt = null,
-                        finishedAt = null,
-                        chunksDone = null,
-                        chunksTotal = null,
-                        chunkIndex = null,
-                        decodedSamples = null,
-                        totalSamples = null,
-                        fileIndex = null,
-                        fileCount = null,
-                        updatedAt = now,
-                    )
+                    retried
+                } else {
+                    current
                 }
             } ?: return false
             if (!claimed || updated.status != TaskStatus.QUEUED) return false

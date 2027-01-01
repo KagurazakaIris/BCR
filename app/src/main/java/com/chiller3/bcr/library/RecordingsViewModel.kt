@@ -244,13 +244,13 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun renameSelected(newName: String) {
+    fun renameSelected(newName: String, includeCompanions: Boolean) {
         val recording = _details.value?.recording ?: return
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return
 
         changeRecording(RecordingsAlert.Kind.RENAME_FAILED) {
-            val updated = repository.rename(recording, trimmed)
+            val updated = repository.rename(recording, trimmed, includeCompanions)
             _listState.update { state ->
                 state.copy(
                     recordings = state.recordings
@@ -264,11 +264,11 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun deleteSelected() {
+    fun deleteSelected(includeCompanions: Boolean) {
         val recording = _details.value?.recording ?: return
         changeRecording(RecordingsAlert.Kind.DELETE_FAILED) {
             pausePlayback()
-            repository.delete(recording)
+            repository.delete(recording, includeCompanions)
             _listState.update { state ->
                 state.copy(recordings = state.recordings.filterNot { it.uri == recording.uri })
             }
