@@ -10,6 +10,19 @@
     <string name="recordings_retry">重试</string>
     <string name="recordings_refresh">刷新</string>
     <string name="recordings_more_actions">更多选项</string>
+    <string name="recordings_select">选择</string>
+    <string name="recordings_select_all">全选</string>
+    <string name="recordings_clear_all">取消全选</string>
+    <string name="recordings_selected_count">已选择 %1$d 项</string>
+    <string name="recordings_transcribe">转写</string>
+    <string name="recordings_transcribe_recording">转写录音</string>
+    <string name="recordings_transcribing">正在转写…</string>
+    <string name="recordings_transcription_queued">已加入转写队列：%1$d 项</string>
+    <string name="recordings_transcription_skipped">%1$d 项已转写或正在等待转写</string>
+    <string name="recordings_transcription_failed_count">%1$d 项无法加入转写队列</string>
+    <string name="recordings_transcription_unavailable">转写模型不可用，请在设置中配置。</string>
+    <string name="recordings_open_settings">设置</string>
+    <string name="recordings_transcription_failed">无法加入转写队列</string>
 
     <string name="recordings_playback_title">播放</string>
     <string name="recordings_play">播放</string>
@@ -17,9 +30,21 @@
     <string name="recordings_playback_failed">播放失败</string>
     <string name="recordings_playback_position">%1$s / %2$s</string>
 
-    <string name="recordings_metadata_title">元数据</string>
-    <string name="recordings_metadata_missing">无元数据</string>
-    <string name="recordings_metadata_failed">无法加载元数据</string>
+    <string name="recordings_metadata_title">通话详情</string>
+    <string name="recordings_metadata_missing">无通话详情</string>
+    <string name="recordings_metadata_invalid">无法识别通话详情</string>
+    <string name="recordings_metadata_contact">联系人</string>
+    <string name="recordings_metadata_phone">电话号码</string>
+    <string name="recordings_metadata_date">日期</string>
+    <string name="recordings_metadata_direction">方向</string>
+    <string name="recordings_metadata_duration">时长</string>
+    <string name="recordings_metadata_format">音频格式</string>
+    <string name="recordings_metadata_sim">SIM 卡槽</string>
+    <string name="recordings_file_label">文件</string>
+    <string name="recordings_direction_in">来电</string>
+    <string name="recordings_direction_out">去电</string>
+    <string name="recordings_direction_conference">会议通话</string>
+    <string name="recordings_direction_unknown">通话</string>
     <string name="recordings_transcript_title">转录文本</string>
     <string name="recordings_transcript_missing">无转录文本</string>
     <string name="recordings_transcript_failed">无法加载转录文本</string>

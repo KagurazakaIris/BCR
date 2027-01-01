@@ -137,7 +137,8 @@ private fun TranscriptionTasksContent(
     contentPadding: PaddingValues = PaddingValues(),
 ) {
     PreferenceColumn(contentPadding = contentPadding) {
-        if (loaded && items.isEmpty()) {
+        val active = items.filter { it.task.isVisibleInActiveScreen }
+        if (loaded && active.isEmpty()) {
             item(key = "empty") {
                 Preference(
                     onClick = {},
@@ -152,45 +153,21 @@ private fun TranscriptionTasksContent(
                 )
             }
         } else if (loaded) {
-            val active = items.filter { it.task.isActive }
-            val history = items.filter { !it.task.isActive }
-
-            if (active.isNotEmpty()) {
-                item(key = "active_header") {
-                    PreferenceCategory(
-                        title = {
-                            Text(text = stringResource(R.string.transcription_tasks_section_active))
-                        },
-                    )
-                }
-                itemsIndexed(items = active, key = { _, item -> item.task.id }) { index, item ->
-                    TaskPreference(
-                        item = item,
-                        now = now,
-                        shapes = betterSegmentedShapes(index, active.size),
-                        onCancel = { onCancel(item) },
-                        onRetry = { onRetry(item) },
-                    )
-                }
+            item(key = "active_header") {
+                PreferenceCategory(
+                    title = {
+                        Text(text = stringResource(R.string.transcription_tasks_section_active))
+                    },
+                )
             }
-
-            if (history.isNotEmpty()) {
-                item(key = "history_header") {
-                    PreferenceCategory(
-                        title = {
-                            Text(text = stringResource(R.string.transcription_tasks_section_history))
-                        },
-                    )
-                }
-                itemsIndexed(items = history, key = { _, item -> item.task.id }) { index, item ->
-                    TaskPreference(
-                        item = item,
-                        now = now,
-                        shapes = betterSegmentedShapes(index, history.size),
-                        onCancel = { onCancel(item) },
-                        onRetry = { onRetry(item) },
-                    )
-                }
+            itemsIndexed(items = active, key = { _, item -> item.task.id }) { index, item ->
+                TaskPreference(
+                    item = item,
+                    now = now,
+                    shapes = betterSegmentedShapes(index, active.size),
+                    onCancel = { onCancel(item) },
+                    onRetry = { onRetry(item) },
+                )
             }
         }
     }

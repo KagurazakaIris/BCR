@@ -23,6 +23,10 @@ import java.io.RandomAccessFile
 
 internal const val TRANSCRIPTION_URI_EXTRA = "uri"
 internal const val TRANSCRIPTION_PATH_EXTRA = "path"
+internal const val TRANSCRIPTION_MANUAL_EXTRA = "manual"
+
+/** Keep a bounded number of local jobs registered with JobScheduler; the rest wait durably. */
+internal const val MAX_PENDING_LOCAL_JOBS = 24
 
 internal fun localTaskId(jobId: Int): String = "local:$jobId"
 internal fun webDavTaskId(entryId: String): String = "webdav:$entryId"
@@ -113,10 +117,16 @@ internal data class TranscriptionTask(
     val sourceUri: String? = null,
     val sourcePath: String? = null,
     val jobId: Int? = null,
+    val manual: Boolean = false,
 )
 
 internal val TranscriptionTask.isActive: Boolean
     get() = status == TaskStatus.QUEUED || status == TaskStatus.RUNNING
+
+/** Active transcription work only; WebDAV-only upload phases belong in WebDAV settings. */
+internal val TranscriptionTask.isVisibleInActiveScreen: Boolean
+    get() = isActive && !(kind == TaskKind.WEBDAV &&
+        (stage == TaskStage.WAITING_UPLOAD || stage == TaskStage.UPLOADING))
 
 internal fun retryLocalTask(
     current: TranscriptionTask,
@@ -164,6 +174,34 @@ internal data class TaskItem(
     val canCancel: Boolean,
     val canRetry: Boolean,
 )
+
+internal fun selectLocalTasksToSchedule(
+    tasks: List<TranscriptionTask>,
+    pendingLocalJobIds: Set<Int>,
+    maxSlots: Int,
+    transcriptionEnabled: Boolean,
+): List<TranscriptionTask> {
+    val freeSlots = (maxSlots - pendingLocalJobIds.size).coerceAtLeast(0)
+    if (freeSlots == 0) return emptyList()
+    return tasks.asSequence()
+        .filter { it.kind == TaskKind.LOCAL && it.status == TaskStatus.QUEUED }
+        .filter { it.sourceUri != null }
+        .filter { task ->
+            val jobId = task.jobId ?: return@filter false
+            jobId !in pendingLocalJobIds
+        }
+        .filter { it.manual || transcriptionEnabled }
+        .sortedWith(compareBy(
+            { it.createdAt },
+            { it.jobId ?: Int.MAX_VALUE },
+            { it.id },
+        ))
+        .take(freeSlots)
+        .toList()
+}
+
+internal fun shouldCancelOnAutomaticDisable(task: TranscriptionTask): Boolean =
+    task.kind == TaskKind.LOCAL && task.isActive && !task.manual
 
 /**
  * Durable, limited task history stored in private, credential-protected storage. Each task is a
@@ -322,11 +360,12 @@ internal class TranscriptionTaskStore(context: Context) {
     }
 
     private fun prune() {
+        val now = System.currentTimeMillis()
+        if (now - lastPruneAt < PRUNE_INTERVAL_MS) return
+        lastPruneAt = now
         val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }
             ?: return
-        val now = System.currentTimeMillis()
-        if (files.size <= MAX_TERMINAL_TASKS || now - lastPruneAt < PRUNE_INTERVAL_MS) return
-        lastPruneAt = now
+        if (files.size <= MAX_TERMINAL_TASKS) return
         val records = files.mapNotNull { file -> read(file)?.let { file to it } }
         val terminal = records
             .filter { !it.second.isActive }
@@ -364,6 +403,7 @@ internal object TranscriptionTasks {
         defaultJobId: Int? = null,
         defaultSourceUri: String? = null,
         defaultSourcePath: String? = null,
+        defaultManual: Boolean = false,
         skipIfCancelled: Boolean = false,
         transform: (TranscriptionTask) -> TranscriptionTask,
     ): TranscriptionTask? {
@@ -386,6 +426,7 @@ internal object TranscriptionTasks {
                     sourceUri = defaultSourceUri,
                     sourcePath = defaultSourcePath,
                     jobId = defaultJobId,
+                    manual = defaultManual,
                 )
             },
             transform = { current ->
@@ -412,10 +453,20 @@ internal object TranscriptionTasks {
     }
 
     fun list(context: Context): List<TaskItem> = synchronized(reconcileLock) {
-        reconcile(context)
+        val items = reconcile(context)
+        runCatching {
+            TranscriptionJobService.scheduleLocalQueue(context.applicationContext)
+        }
+        items
     }
 
     private val reconcileLock = Any()
+
+    private data class PendingLocalSource(
+        val uri: String,
+        val path: String?,
+        val manual: Boolean,
+    )
 
     private fun reconcile(context: Context): List<TaskItem> {
         val app = context.applicationContext
@@ -430,7 +481,8 @@ internal object TranscriptionTasks {
                 if (job.service != component) return@mapNotNull null
                 val uri = job.extras.getString(TRANSCRIPTION_URI_EXTRA) ?: return@mapNotNull null
                 val path = job.extras.getString(TRANSCRIPTION_PATH_EXTRA)
-                job.id to (uri to path)
+                val manual = job.extras.getBoolean(TRANSCRIPTION_MANUAL_EXTRA, false)
+                job.id to PendingLocalSource(uri, path, manual)
             }.toMap()
         } catch (_: Exception) {
             emptyMap()
@@ -441,7 +493,7 @@ internal object TranscriptionTasks {
         for ((jobId, source) in pendingLocal) {
             val id = localTaskId(jobId)
             val existing = tasks[id]
-            val label = labelForRecording(source.second, source.first)
+            val label = labelForRecording(source.path, source.uri)
             if (existing == null) {
                 val chunks = readLocalCheckpointChunks(app, jobId)
                 val created = store.putIfAbsent(id) {
@@ -454,9 +506,10 @@ internal object TranscriptionTasks {
                         updatedAt = now,
                         label = label,
                         chunksDone = chunks,
-                        sourceUri = source.first,
-                        sourcePath = source.second,
+                        sourceUri = source.uri,
+                        sourcePath = source.path,
                         jobId = jobId,
+                        manual = source.manual,
                     )
                 }
                 if (created != null) tasks[id] = created
@@ -464,9 +517,10 @@ internal object TranscriptionTasks {
                 var updated = existing
                 if (updated.label == null) updated = updated.copy(label = label)
                 if (updated.sourceUri == null) {
-                    updated = updated.copy(sourceUri = source.first, sourcePath = source.second)
+                    updated = updated.copy(sourceUri = source.uri, sourcePath = source.path)
                 }
                 if (updated.jobId == null) updated = updated.copy(jobId = jobId)
+                if (!updated.manual && source.manual) updated = updated.copy(manual = true)
                 if (updated.chunksDone == null && updated.status == TaskStatus.QUEUED) {
                     updated = updated.copy(chunksDone = readLocalCheckpointChunks(app, jobId))
                 }
@@ -517,21 +571,6 @@ internal object TranscriptionTasks {
                             updatedAt = now,
                         )
                     }
-                    val modified = store.modify(task.id, { next }) { current ->
-                        if (current == task) next else current
-                    }
-                    if (modified != null) tasks[task.id] = modified
-                }
-                task.status == TaskStatus.QUEUED && !hasPending && notAlive && stale -> {
-                    val chunks = task.chunksDone ?: readLocalCheckpointChunks(app, jobId)
-                    val next = task.copy(
-                        status = TaskStatus.FAILED,
-                        stage = null,
-                        errorCode = "interrupted",
-                        chunksDone = chunks,
-                        finishedAt = now,
-                        updatedAt = now,
-                    )
                     val modified = store.modify(task.id, { next }) { current ->
                         if (current == task) next else current
                     }
@@ -692,7 +731,7 @@ internal object TranscriptionTasks {
             }
         }
 
-        val localRetryAvailable = prefs.transcriptionEnabled && TranscriptionModel.isReady(app)
+        val localModelReady = TranscriptionModel.isReady(app)
         val active = tasks.values
             .filter { it.isActive }
             .sortedWith(compareBy(
@@ -708,7 +747,8 @@ internal object TranscriptionTasks {
                 TaskKind.LOCAL -> (task.status == TaskStatus.FAILED ||
                     task.status == TaskStatus.CANCELLED) &&
                     task.sourceUri != null && task.sourcePath != null &&
-                    localRetryAvailable
+                    localModelReady &&
+                    (task.manual || prefs.transcriptionEnabled)
                 TaskKind.WEBDAV -> task.status == TaskStatus.FAILED &&
                     retryableWebDav[task.id] == true
             }

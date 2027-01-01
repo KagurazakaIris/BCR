@@ -9,6 +9,7 @@ import android.app.Application
 import android.util.Log
 import androidx.core.net.toFile
 import com.chiller3.bcr.output.OutputDirUtils
+import com.chiller3.bcr.transcription.TranscriptionJobService
 import com.chiller3.bcr.webdav.WebDavQueue
 
 class RecorderApplication : Application() {
@@ -52,6 +53,7 @@ class RecorderApplication : Application() {
             // Only this process produces drafts. A worker process cannot distinguish
             // the recorder's live drafts from drafts left behind by a previous process.
             WebDavQueue(this).recoverAfterStartup()
+            TranscriptionJobService.requestLocalQueue(this)
         }
     }
 

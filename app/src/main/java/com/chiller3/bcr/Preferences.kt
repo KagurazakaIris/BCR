@@ -47,7 +47,6 @@ class Preferences(initialContext: Context) {
         private const val PREF_FORMAT_SAMPLE_RATE_PREFIX = "codec_sample_rate_"
         private const val PREF_FORMAT_AUDIO_SOURCE = "audio_source"
         private const val PREF_MIN_DURATION = "min_duration"
-        private const val PREF_WRITE_METADATA = "write_metadata"
         private const val PREF_TRANSCRIPTION_ENABLED = "transcription_enabled"
         private const val PREF_RECORD_TELECOM_APPS = "record_telecom_apps"
         private const val PREF_RECORD_DIALING_STATE = "record_dialing_state"
@@ -396,11 +395,6 @@ class Preferences(initialContext: Context) {
     var minDuration: Int
         get() = prefs.getInt(PREF_MIN_DURATION, 0)
         set(seconds) = prefs.edit { putInt(PREF_MIN_DURATION, seconds) }
-
-    /** Whether to write call metadata file. */
-    var writeMetadata: Boolean
-        get() = prefs.getBoolean(PREF_WRITE_METADATA, false)
-        set(enabled) = prefs.edit { putBoolean(PREF_WRITE_METADATA, enabled) }
 
     var transcriptionEnabled: Boolean
         get() = prefs.getBoolean(PREF_TRANSCRIPTION_ENABLED, false)
