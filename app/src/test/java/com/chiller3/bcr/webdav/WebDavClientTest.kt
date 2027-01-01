@@ -139,7 +139,7 @@ class WebDavClientTest {
                 else -> Response(405)
             }
         }.use { fixture ->
-            newClient(fixture).testUpload()
+            assertNull(newClient(fixture).testUpload())
 
             val requests = fixture.requests
             assertEquals(listOf("GET", "PUT", "GET", "DELETE"), requests.map { it.method })
@@ -205,12 +205,46 @@ class WebDavClientTest {
                 else -> Response(405)
             }
         }.use { fixture ->
-            val failure = assertThrows(WebDavClient.TestCleanupFailure::class.java) {
-                newClient(fixture).testUpload()
-            }
+            val failure = requireNotNull(newClient(fixture).testUpload())
             assertTrue(failure.verified)
             assertEquals(fixture.requests.last().path.substringAfterLast('/'), failure.filename)
             assertEquals(403, (failure.cause as WebDavClient.HttpFailure).status)
+            assertEquals(listOf("GET", "PUT", "GET", "DELETE"), fixture.requests.map { it.method })
+        }
+    }
+
+    @Test
+    fun testManualUploadChecksWhetherDeleteTookEffectAfterServerError() {
+        for (deleted in listOf(false, true)) {
+            val stored = AtomicReference<ByteArray?>(null)
+
+            Fixture { request ->
+                when (request.method) {
+                    "GET" -> stored.get()?.let { Response(200, it) } ?: Response(404)
+                    "PUT" -> {
+                        stored.set(request.body)
+                        Response(201)
+                    }
+                    "DELETE" -> {
+                        if (deleted) stored.set(null)
+                        Response(500)
+                    }
+                    else -> Response(405)
+                }
+            }.use { fixture ->
+                val warning = newClient(fixture).testUpload()
+                if (deleted) {
+                    assertNull(warning)
+                } else {
+                    val failure = requireNotNull(warning)
+                    assertTrue(failure.verified)
+                    assertEquals(fixture.requests.first().path.substringAfterLast('/'), failure.filename)
+                    assertEquals(500, (failure.cause as WebDavClient.HttpFailure).status)
+                }
+                val requests = fixture.requests
+                assertEquals(listOf("GET", "PUT", "GET", "DELETE", "GET"), requests.map { it.method })
+                assertTrue(requests.all { it.path == requests.first().path })
+            }
         }
     }
 

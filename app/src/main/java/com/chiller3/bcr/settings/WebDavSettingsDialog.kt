@@ -64,7 +64,11 @@ internal data class WebDavStatus(
 
 private data class WebDavTestInput(val directory: String, val username: String, val password: String)
 
-private data class WebDavTestResult(val input: WebDavTestInput, val error: IOException? = null)
+private data class WebDavTestResult(
+    val input: WebDavTestInput,
+    val error: IOException? = null,
+    val cleanupWarning: WebDavClient.TestCleanupFailure? = null,
+)
 
 @Composable
 internal fun WebDavSettingsDialog(
@@ -107,13 +111,13 @@ internal fun WebDavSettingsDialog(
                 it.input.password == password
     }
     if (result != null && !testing) {
-        val message = result.error?.let { webDavTestErrorText(it) }
-            ?: stringResource(R.string.webdav_test_success)
+        val issue = result.error ?: result.cleanupWarning
+        val message = issue?.let { webDavTestErrorText(it) } ?: stringResource(R.string.webdav_test_success)
         LaunchedEffect(result, message) {
             snackbarHostState.showSnackbar(
                 message = message,
                 withDismissAction = true,
-                duration = if (result.error == null) SnackbarDuration.Short else SnackbarDuration.Long,
+                duration = if (issue == null) SnackbarDuration.Short else SnackbarDuration.Long,
             )
         }
     }
@@ -180,14 +184,14 @@ internal fun WebDavSettingsDialog(
                                 try {
                                     testResult = withContext(Dispatchers.IO) {
                                         try {
-                                            WebDavClient(
+                                            val warning = WebDavClient(
                                                 directory = URI.create(input.directory),
                                                 username = input.username,
                                                 password = input.password,
                                                 connect = { it.openConnection() as HttpURLConnection },
                                                 checkActive = { ensureActive() },
                                             ).testUpload()
-                                            WebDavTestResult(input)
+                                            WebDavTestResult(input, cleanupWarning = warning)
                                         } catch (e: IOException) {
                                             WebDavTestResult(input, e)
                                         }

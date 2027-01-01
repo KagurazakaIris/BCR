@@ -60,7 +60,8 @@ internal class WebDavClient(
         }
     }
 
-    fun testUpload() {
+    /** Return a cleanup warning after a verified upload, or throw if the upload test failed. */
+    fun testUpload(): TestCleanupFailure? {
         val name = "bcr-webdav-test-${UUID.randomUUID()}.txt"
         val target = target(name)
         val payload = "BCR WebDAV upload test: $name\n".toByteArray()
@@ -71,21 +72,41 @@ internal class WebDavClient(
         if (status !in 200..299) throw HttpFailure(status)
 
         var verified = false
+        var cleanupWarning: TestCleanupFailure? = null
         try {
             if (!verify(target, size, hash)) throw VerificationFailure()
             verified = true
         } finally {
             // Only remove a test file whose creation the server acknowledged.
             try {
-                request(target, "DELETE", checkCancellation = false) { connection ->
-                    val deleteStatus = connection.responseCode
-                    if (deleteStatus !in 200..299 && deleteStatus != HttpURLConnection.HTTP_NOT_FOUND) {
-                        throw HttpFailure(deleteStatus)
-                    }
-                }
+                cleanupTestFile(target)
             } catch (e: IOException) {
-                throw TestCleanupFailure(name, verified, e)
+                val failure = TestCleanupFailure(name, verified, e)
+                if (!verified) throw failure
+                cleanupWarning = failure
             }
+        }
+        return cleanupWarning
+    }
+
+    private fun cleanupTestFile(target: URL) {
+        try {
+            val status = request(target, "DELETE", checkCancellation = false) { it.responseCode }
+            if (status !in 200..299 && status != HttpURLConnection.HTTP_NOT_FOUND) {
+                throw HttpFailure(status)
+            }
+        } catch (e: IOException) {
+            if (e is HttpFailure && e.status in 100..499) throw e
+
+            // A server error or a lost response can occur after the storage backend removed the file.
+            val missing = try {
+                request(target, "GET", checkCancellation = false) {
+                    it.responseCode == HttpURLConnection.HTTP_NOT_FOUND
+                }
+            } catch (_: IOException) {
+                false
+            }
+            if (!missing) throw e
         }
     }
 

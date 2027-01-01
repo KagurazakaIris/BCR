@@ -350,7 +350,7 @@
     <string name="webdav_test_auth_failed">Server rejected the username or password</string>
     <string name="webdav_test_access_denied">Server denied access to the directory</string>
     <string name="webdav_test_network_failed">Could not communicate with the server</string>
-    <string name="webdav_test_verified_cleanup_failed">Upload verified. Could not remove test file %1$s (%2$s).</string>
+    <string name="webdav_test_verified_cleanup_failed">Test upload passed. Cleanup could not be confirmed for %1$s (%2$s).</string>
     <string name="webdav_test_cleanup_failed">Upload test failed. Could not remove test file %1$s (%2$s).</string>
     <string name="webdav_status_pending">Waiting to upload: %d</string>
     <string name="webdav_status_failed">With upload errors: %d</string>
