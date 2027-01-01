@@ -8,6 +8,7 @@ package com.chiller3.bcr
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.chiller3.bcr.webdav.WebDavQueue
 
 class DirectBootMigrationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -15,6 +16,7 @@ class DirectBootMigrationReceiver : BroadcastReceiver() {
             return
         }
 
+        WebDavQueue(context).recoverAfterStartup()
         context.startService(Intent(context, DirectBootMigrationService::class.java))
     }
 }

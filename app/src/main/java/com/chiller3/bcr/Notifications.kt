@@ -23,6 +23,7 @@ import androidx.annotation.StringRes
 import androidx.core.net.toFile
 import com.chiller3.bcr.extension.formattedString
 import com.chiller3.bcr.output.OutputFile
+import com.chiller3.bcr.settings.OutputDirectoryActivity
 import com.chiller3.bcr.settings.SettingsActivity
 
 class Notifications(
@@ -349,6 +350,21 @@ class Notifications(
             additionalFiles,
         )
         vibrateIfEnabled(CHANNEL_ID_SUCCESS)
+    }
+
+    fun notifyWebDav(@StringRes title: Int, failed: Boolean = false) {
+        val pendingIntent = PendingIntent.getActivity(context, 0,
+            Intent(context, OutputDirectoryActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val channel = if (failed) CHANNEL_ID_FAILURE else CHANNEL_ID_SUCCESS
+        val notification = Notification.Builder(context, channel)
+            .setContentTitle(context.getString(title))
+            .setSmallIcon(R.drawable.ic_launcher_quick_settings)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        notificationManager.notify("webdav:$channel", 0, notification)
     }
 
     /**

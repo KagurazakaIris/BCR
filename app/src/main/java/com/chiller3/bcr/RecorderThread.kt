@@ -40,7 +40,10 @@ import com.chiller3.bcr.output.PhoneNumber
 import com.chiller3.bcr.output.RecordingJson
 import com.chiller3.bcr.output.Retention
 import com.chiller3.bcr.rule.RecordRule
+import com.chiller3.bcr.webdav.WebDavQueue
 import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicReference
@@ -252,6 +255,9 @@ class RecorderThread(
         var outputDocPath: OutputPath? = null
         val additionalFiles = ArrayList<OutputFile>()
         var moveError: Exception? = null
+        val archive = WebDavQueue(context)
+        var draft: WebDavQueue.Draft? = null
+        var archiveError = false
 
         startLogcat()
 
@@ -266,9 +272,16 @@ class RecorderThread(
                 state = State.RECORDING
                 listener.onRecordingStateChanged(this)
 
+                try {
+                    draft = archive.newDraft(prefs.isDirectBoot)
+                } catch (_: Exception) {
+                    archiveError = true
+                    Log.w(tag, "Could not create WebDAV draft; using local storage")
+                }
                 val initialPath = outputPath
                 outputDocFile = dirUtils.createFileInDefaultDir(
-                    initialPath.value, format.mimeTypeContainer)
+                    initialPath.value, format.mimeTypeContainer,
+                    draft?.directory ?: prefs.defaultOutputDir)
                 outputDocPath = initialPath
 
                 var recordingInfo: RecordingInfo? = null
@@ -291,23 +304,57 @@ class RecorderThread(
                     val finalPath = outputPath
 
                     if (keepRecording == KeepState.KEEP) {
-                        try {
-                            outputDocFile = dirUtils.moveToOutputDir(
-                                outputDocFile,
-                                finalPath.value,
-                                format.mimeTypeContainer,
-                            )
-                            outputDocPath = finalPath
-                        } catch (e: Exception) {
-                            moveError = if (prefs.hasOutputDirPermissions()) {
-                                e
-                            } else {
-                                LostOutputDirPermissionsException(e)
+                        val webDavDraft = draft
+                        var metadata: OutputFile? = null
+                        if (webDavDraft != null && status == Status.Succeeded) {
+                            val audio = outputDocFile
+                            try {
+                                if (prefs.writeMetadata) {
+                                    metadata = writeMetadataFile(
+                                        finalPath.value, recordingInfo, webDavDraft.directory)
+                                        ?: throw IOException("Failed to stage recording metadata")
+                                }
+                                val name = finalPath.value.last()
+                                val files = listOfNotNull(
+                                    WebDavQueue.Attachment(audio.uri.toFile(), name,
+                                        format.mimeTypeContainer),
+                                    metadata?.let {
+                                        WebDavQueue.Attachment(it.uri.toFile(), name, it.mimeType)
+                                    },
+                                )
+                                archive.commit(webDavDraft, files)
+                                outputDocFile = null
+                                status = Status.QueuedForWebDav
+                            } catch (_: Exception) {
+                                archiveError = true
+                                Log.w(tag, "Could not queue WebDAV recording; using local storage")
                             }
                         }
 
-                        writeMetadataFile(finalPath.value, recordingInfo)?.let {
-                            additionalFiles.add(it)
+                        if (status != Status.QueuedForWebDav) {
+                            try {
+                                outputDocFile = dirUtils.moveToOutputDir(
+                                    outputDocFile!!, finalPath.value, format.mimeTypeContainer)
+                                outputDocPath = finalPath
+                            } catch (e: Exception) {
+                                moveError = if (prefs.hasOutputDirPermissions()) {
+                                    e
+                                } else {
+                                    LostOutputDirPermissionsException(e)
+                                }
+                            }
+
+                            metadata = metadata?.let {
+                                try {
+                                    val moved = dirUtils.moveToOutputDir(
+                                        it.toDocumentFile(context), finalPath.value, it.mimeType)
+                                    it.copy(uri = moved.uri,
+                                        redacted = outputFilenameGenerator.redactor.redact(moved.uri))
+                                } catch (e: Exception) {
+                                    it.copy(moveError = e)
+                                }
+                            } ?: writeMetadataFile(finalPath.value, recordingInfo)
+                            metadata?.let(additionalFiles::add)
                         }
                     } else {
                         Log.i(tag, "Deleting recording: $finalPath")
@@ -317,7 +364,7 @@ class RecorderThread(
                         status = Status.Discarded(DiscardReason.Intentional)
                     }
 
-                    processRetention()
+                    if (status != Status.QueuedForWebDav) processRetention()
                 }
             }
         } catch (e: Exception) {
@@ -372,6 +419,13 @@ class RecorderThread(
                 )
             }
 
+            if (status != Status.QueuedForWebDav) {
+                draft?.let(archive::abandon)
+            }
+            if (archiveError && status == Status.Succeeded) {
+                Notifications(context).notifyWebDav(
+                    R.string.webdav_notification_queue_error, failed = true)
+            }
             state = State.COMPLETED
             listener.onRecordingStateChanged(this)
             listener.onRecordingCompleted(this, outputFile, additionalFiles, status)
@@ -455,8 +509,12 @@ class RecorderThread(
         )
     }
 
-    private fun writeMetadataFile(path: List<String>, recordingInfo: RecordingInfo?): OutputFile? {
-        if (!prefs.writeMetadata) {
+    private fun writeMetadataFile(
+        path: List<String>,
+        recordingInfo: RecordingInfo?,
+        stagingDirectory: File? = null,
+    ): OutputFile? {
+        if (stagingDirectory == null && !prefs.writeMetadata) {
             Log.i(tag, "Metadata writing is disabled")
             return null
         }
@@ -499,16 +557,20 @@ class RecorderThread(
 
             // Always create in the default directory and then move to ensure that we don't race
             // with the direct boot file migration process.
-            var metadataFile = dirUtils.createFileInDefaultDir(path, MIME_METADATA)
+            var metadataFile = dirUtils.createFileInDefaultDir(
+                path, MIME_METADATA, stagingDirectory ?: prefs.defaultOutputDir)
             dirUtils.openFile(metadataFile, write = true, truncate = true).use {
                 writeFully(it.fileDescriptor, metadataBytes, 0, metadataBytes.size)
+                if (stagingDirectory != null) Os.fsync(it.fileDescriptor)
             }
 
             var moveError: Exception? = null
-            try {
-                metadataFile = dirUtils.moveToOutputDir(metadataFile, path, MIME_METADATA)
-            } catch (e: Exception) {
-                moveError = e
+            if (stagingDirectory == null) {
+                try {
+                    metadataFile = dirUtils.moveToOutputDir(metadataFile, path, MIME_METADATA)
+                } catch (e: Exception) {
+                    moveError = e
+                }
             }
 
             return OutputFile(
@@ -953,6 +1015,8 @@ class RecorderThread(
     sealed interface Status {
         data object Succeeded : Status
 
+        data object QueuedForWebDav : Status
+
         data class Failed(val component: FailureComponent, val exception: Exception?) : Status
 
         data class Discarded(val reason: DiscardReason) : Status
@@ -975,6 +1039,7 @@ class RecorderThread(
          * * The user intentionally chose to discard the recording via the notification
          * * The output file could not be created
          * * The thread was cancelled before it started
+         * * The file was placed in the private WebDAV queue
          *
          * Note that for most errors, the output file is *not* deleted.
          *

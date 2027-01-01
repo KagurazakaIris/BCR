@@ -309,4 +309,32 @@
 
     <!-- Separator between elements in the descriptions of the output directory and output format preferences on the main screen. Double quotes are needed to preserve leading or trailing spaces, but don't show up in the actual text. -->
     <string name="summary_separator">", "</string>
+
+    <!-- WebDAV settings -->
+    <string name="pref_webdav_name">WebDAV</string>
+    <string name="pref_webdav_summary_off">Off</string>
+    <string name="webdav_enabled">Upload recordings to WebDAV</string>
+    <string name="webdav_address_label">Directory URL</string>
+    <string name="webdav_username_label">Username (optional)</string>
+    <string name="webdav_password_label">Password (optional)</string>
+    <string name="webdav_error_url_required">Enter a directory URL</string>
+    <string name="webdav_error_url_https">URL must use HTTPS</string>
+    <string name="webdav_error_url_invalid">Enter a valid HTTPS URL without credentials, query, or fragment</string>
+    <string name="webdav_error_username">Enter a username without a colon</string>
+    <string name="webdav_status_pending">Pending: %d</string>
+    <string name="webdav_status_blocked">Blocked: %d</string>
+    <string name="webdav_status_other_destination">Other destination: %d</string>
+    <string name="webdav_status_error_verification">Remote file verification failed</string>
+    <string name="webdav_status_error_tls">TLS connection verification failed</string>
+    <string name="webdav_status_error_local">Local file error</string>
+    <string name="webdav_status_error_http">Server returned HTTP %s</string>
+    <string name="webdav_status_error_unknown">WebDAV upload failed</string>
+    <string name="webdav_retry">Retry</string>
+    <string name="webdav_save_failed">Failed to save WebDAV settings</string>
+
+    <string name="webdav_notification_pending">Recording queued for WebDAV</string>
+    <string name="webdav_notification_success">Recording archived to WebDAV</string>
+    <string name="webdav_notification_failure">WebDAV archive blocked</string>
+    <string name="webdav_notification_queue_error">Could not queue recording for WebDAV</string>
+    <string name="webdav_notification_recovered">Interrupted recordings saved in WebDAV recovery</string>
 </resources>
