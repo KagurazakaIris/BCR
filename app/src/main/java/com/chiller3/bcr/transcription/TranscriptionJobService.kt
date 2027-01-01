@@ -35,6 +35,7 @@ import com.chiller3.bcr.webdav.WebDavQueue
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,12 +48,13 @@ class TranscriptionJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val cancelled = AtomicBoolean()
         stopped[params.jobId] = cancelled
+        val webDav = isWebDavJob(params.jobId)
         executor.execute {
             var retry = false
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                 if (!cancelled.get()) {
-                    if (isWebDavJob(params.jobId)) {
+                    if (webDav) {
                         retry = transcribeWebDav(cancelled::get)
                     } else {
                         transcribe(params, cancelled::get)
@@ -60,25 +62,41 @@ class TranscriptionJobService : JobService() {
                 }
             } catch (_: InterruptedIOException) {
                 // The scheduler can stop us between chunks. The checkpoint stays available.
+                if (!webDav) {
+                    if (cancelled.get()) {
+                        markLocalQueued(localTaskId(params.jobId), params.jobId)
+                    } else {
+                        markLocalFailed(localTaskId(params.jobId), "interrupted")
+                        notifyResult(params.jobId, null)
+                    }
+                }
             } catch (e: Exception) {
                 // Log the type only: MediaExtractor and SAF errors can contain the recording URI.
                 Log.w(TAG, "Transcription failed (${e.javaClass.simpleName})")
                 if (!cancelled.get()) {
-                    if (isWebDavJob(params.jobId)) retry = true else notifyResult(params.jobId, null)
+                    if (webDav) {
+                        retry = true
+                    } else {
+                        markLocalFailed(localTaskId(params.jobId), errorCodeFor(e))
+                        notifyResult(params.jobId, null)
+                    }
                 }
             } catch (e: LinkageError) {
                 Log.e(TAG, "Could not load the offline transcription engine", e)
-                if (!cancelled.get() && !isWebDavJob(params.jobId)) notifyResult(params.jobId, null)
+                if (!cancelled.get() && !webDav) {
+                    markLocalFailed(localTaskId(params.jobId), "engine")
+                    notifyResult(params.jobId, null)
+                }
             } finally {
                 handler.post {
                     if (stopped[params.jobId] === cancelled) {
                         stopped.remove(params.jobId)
-                        if (!isWebDavJob(params.jobId)) checkpoint(this, params.jobId).delete()
+                        if (!webDav) transcriptionCheckpoint(this, params.jobId).delete()
                         jobFinished(params, retry && params.jobId != WEBDAV_RECOVERY)
-                    } else if (!isWebDavJob(params.jobId) &&
+                    } else if (!webDav &&
                         getSystemService(JobScheduler::class.java).getPendingJob(params.jobId) == null
                     ) {
-                        checkpoint(this, params.jobId).delete()
+                        transcriptionCheckpoint(this, params.jobId).delete()
                     }
                 }
             }
@@ -98,18 +116,45 @@ class TranscriptionJobService : JobService() {
     }
 
     private fun transcribe(params: JobParameters, stopped: () -> Boolean) {
-        val uri = params.extras.getString(EXTRA_URI)!!.toUri()
-        val path = params.extras.getString(EXTRA_PATH)!!
-        if (!uri.toDocumentFile(this).exists()) return
+        val uriString = params.extras.getString(TRANSCRIPTION_URI_EXTRA)!!
+        val uri = uriString.toUri()
+        val path = params.extras.getString(TRANSCRIPTION_PATH_EXTRA)!!
+        val taskId = localTaskId(params.jobId)
+        if (TranscriptionTasks.get(this, taskId)?.status == TaskStatus.CANCELLED) return
+        markLocalRunning(taskId, params.jobId, uriString, path)
+
+        if (!uri.toDocumentFile(this).exists()) {
+            markLocalFailed(taskId, "audio_missing")
+            return
+        }
         val output = TranscriptionOutput.forRecording(this, uri, path)
             ?: throw IllegalStateException("Could not locate the recording's output folder")
-        if (output.existing() != null) return
+        if (output.existing() != null) {
+            markLocalCompleted(taskId)
+            return
+        }
 
         val directory = TranscriptionModel.installedDirectory(this)
             ?: throw FileNotFoundException("Offline transcription model is missing")
-        val text = transcribeRecording(uri, directory, checkpoint(this, params.jobId), stopped)
-        val result = output.write(this, text, stopped) ?: return
-        notifyResult(params.jobId, result.uri)
+        val text = transcribeRecording(uri, directory, transcriptionCheckpoint(this, params.jobId), taskId, stopped)
+        updateTask(taskId) {
+            it.copy(
+                status = TaskStatus.RUNNING,
+                stage = TaskStage.WRITING_TRANSCRIPT,
+                chunkIndex = null,
+                errorCode = null,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+        val result = output.write(this, text, stopped)
+        if (stopped()) throw InterruptedIOException()
+        if (result == null && output.existing() == null) {
+            throw IOException("Could not publish the transcript")
+        }
+        markLocalCompleted(taskId)
+        if (result != null) {
+            notifyResult(params.jobId, result.uri)
+        }
     }
 
     private fun transcribeWebDav(stopped: () -> Boolean): Boolean {
@@ -121,8 +166,8 @@ class TranscriptionJobService : JobService() {
         val directory = TranscriptionModel.installedDirectory(this) ?: return true
         queue.prepareTranscripts(
             stopped = { stopped() || !prefs.transcriptionEnabled },
-            transcribe = { uri, checkpoint, checkStopped ->
-                transcribeRecording(uri, directory, checkpoint, checkStopped)
+            transcribe = { taskId, uri, checkpoint, checkStopped ->
+                transcribeRecording(uri, directory, checkpoint, taskId, checkStopped)
             },
         )
         return false
@@ -132,6 +177,7 @@ class TranscriptionJobService : JobService() {
         uri: Uri,
         directory: File,
         checkpoint: AtomicFile,
+        taskId: String,
         stopped: () -> Boolean,
     ): String {
         val progress = try {
@@ -139,15 +185,75 @@ class TranscriptionJobService : JobService() {
         } catch (_: FileNotFoundException) {
             JSONObject()
         }
-        val completed = progress.optInt("chunks")
+        val completed = progress.optInt("chunks").coerceAtLeast(0)
+        if (completed > 0) {
+            updateTask(taskId) {
+                it.copy(
+                    chunksDone = maxOf(it.chunksDone ?: 0, completed),
+                    updatedAt = System.currentTimeMillis(),
+                )
+            }
+        }
         val transcript = StringBuilder(progress.optString("text"))
         var chunks = 0
         var model: QwenAsr? = null
+        var totalChunks: Int? = null
+        var lastDecodeUpdate = 0L
         try {
-            RecordingPcm.read(this, uri, stopped) { samples ->
-                if (++chunks > completed) {
+            RecordingPcm.read(
+                context = this,
+                uri = uri,
+                cancelled = stopped,
+                onProgress = { decoded, total ->
+                    totalChunks = RecordingPcm.chunkCount(total)
+                    val now = System.currentTimeMillis()
+                    if (now - lastDecodeUpdate >= PROGRESS_UPDATE_INTERVAL_MS ||
+                        lastDecodeUpdate == 0L
+                    ) {
+                        lastDecodeUpdate = now
+                        updateTask(taskId) { current ->
+                            current.copy(
+                                status = TaskStatus.RUNNING,
+                                stage = TaskStage.DECODING_AUDIO,
+                                errorCode = null,
+                                decodedSamples = decoded,
+                                totalSamples = total,
+                                chunksTotal = totalChunks ?: current.chunksTotal,
+                                chunkIndex = null,
+                                updatedAt = now,
+                            )
+                        }
+                    }
+                },
+            ) { samples ->
+                chunks++
+                if (chunks > completed) {
                     if (samples.any { abs(it) > 0.001f }) {
-                        val engine = model ?: QwenAsr(directory).also { model = it }
+                        val engine = model ?: run {
+                            val now = System.currentTimeMillis()
+                            updateTask(taskId) {
+                                it.copy(
+                                    status = TaskStatus.RUNNING,
+                                    stage = TaskStage.LOADING_MODEL,
+                                    errorCode = null,
+                                    chunkIndex = null,
+                                    updatedAt = now,
+                                )
+                            }
+                            QwenAsr(directory).also { model = it }
+                        }
+                        val now = System.currentTimeMillis()
+                        updateTask(taskId) {
+                            it.copy(
+                                status = TaskStatus.RUNNING,
+                                stage = TaskStage.TRANSCRIBING,
+                                errorCode = null,
+                                chunkIndex = chunks,
+                                chunksDone = maxOf(0, chunks - 1),
+                                chunksTotal = totalChunks ?: it.chunksTotal,
+                                updatedAt = now,
+                            )
+                        }
                         val text = engine.transcribe(samples).trim()
                         if (stopped()) throw InterruptedIOException()
                         if (text.isNotEmpty()) {
@@ -164,12 +270,139 @@ class TranscriptionJobService : JobService() {
                         checkpoint.failWrite(stream)
                         throw e
                     }
+                    val now = System.currentTimeMillis()
+                    updateTask(taskId) {
+                        it.copy(
+                            status = TaskStatus.RUNNING,
+                            stage = TaskStage.DECODING_AUDIO,
+                            errorCode = null,
+                            chunksDone = chunks,
+                            chunksTotal = totalChunks ?: it.chunksTotal,
+                            chunkIndex = null,
+                            updatedAt = now,
+                        )
+                    }
                 }
             }
         } finally {
             model?.close()
         }
         return transcript.toString()
+    }
+
+    private fun updateTask(taskId: String, transform: (TranscriptionTask) -> TranscriptionTask): TranscriptionTask? =
+        TranscriptionTasks.modifyExisting(this, taskId, skipIfCancelled = true) { current ->
+            if (current.status == TaskStatus.CANCELLED) current else transform(current)
+        }
+
+    private fun markLocalRunning(taskId: String, jobId: Int, uri: String, path: String) {
+        val label = labelForRecording(path, uri)
+        val now = System.currentTimeMillis()
+        TranscriptionTasks.modify(
+            this,
+            taskId,
+            TaskKind.LOCAL,
+            defaultLabel = label,
+            defaultJobId = jobId,
+            defaultSourceUri = uri,
+            defaultSourcePath = path,
+        ) { current ->
+            if (current.status == TaskStatus.CANCELLED) {
+                current
+            } else {
+                current.copy(
+                    status = TaskStatus.RUNNING,
+                    stage = TaskStage.PREPARING,
+                    errorCode = null,
+                    startedAt = current.startedAt ?: now,
+                    finishedAt = null,
+                    updatedAt = now,
+                    label = current.label ?: label,
+                    sourceUri = current.sourceUri ?: uri,
+                    sourcePath = current.sourcePath ?: path,
+                    jobId = current.jobId ?: jobId,
+                    chunkIndex = null,
+                    decodedSamples = null,
+                    totalSamples = null,
+                    fileIndex = null,
+                    fileCount = null,
+                )
+            }
+        }
+    }
+
+    private fun markLocalCompleted(taskId: String) {
+        val now = System.currentTimeMillis()
+        TranscriptionTasks.modifyExisting(this, taskId, skipIfCancelled = true) { current ->
+            if (current.status == TaskStatus.CANCELLED || current.status == TaskStatus.COMPLETED) {
+                current
+            } else {
+                current.copy(
+                    status = TaskStatus.COMPLETED,
+                    stage = TaskStage.DONE,
+                    errorCode = null,
+                    finishedAt = now,
+                    updatedAt = now,
+                    chunkIndex = null,
+                    decodedSamples = null,
+                    fileIndex = null,
+                    fileCount = null,
+                )
+            }
+        }
+    }
+
+    private fun markLocalFailed(taskId: String, errorCode: String) {
+        val now = System.currentTimeMillis()
+        TranscriptionTasks.modifyExisting(this, taskId, skipIfCancelled = true) { current ->
+            if (current.status == TaskStatus.CANCELLED || current.status == TaskStatus.COMPLETED) {
+                current
+            } else {
+                current.copy(
+                    status = TaskStatus.FAILED,
+                    stage = null,
+                    errorCode = errorCode,
+                    finishedAt = now,
+                    updatedAt = now,
+                    chunkIndex = null,
+                    decodedSamples = null,
+                    fileIndex = null,
+                    fileCount = null,
+                )
+            }
+        }
+    }
+
+    private fun markLocalQueued(taskId: String, jobId: Int) {
+        val now = System.currentTimeMillis()
+        val chunks = readLocalCheckpointChunks(this, jobId)
+        TranscriptionTasks.modifyExisting(this, taskId, skipIfCancelled = true) { current ->
+            if (!current.isActive) {
+                current
+            } else {
+                current.copy(
+                    status = TaskStatus.QUEUED,
+                    stage = TaskStage.QUEUED,
+                    errorCode = null,
+                    finishedAt = null,
+                    startedAt = null,
+                    chunksDone = chunks ?: current.chunksDone,
+                    chunkIndex = null,
+                    decodedSamples = null,
+                    updatedAt = now,
+                )
+            }
+        }
+    }
+
+    private fun errorCodeFor(e: Exception): String = when {
+        e.message == "Offline transcription model is missing" -> "model_missing"
+        e is FileNotFoundException -> "audio_missing"
+        e is SecurityException -> "permission"
+        e is IOException -> "audio"
+        e is IllegalStateException &&
+            e.message == "Could not locate the recording's output folder" -> "output"
+        else -> "unknown"
     }
 
     private fun notifyResult(id: Int, result: Uri?) {
@@ -189,10 +422,9 @@ class TranscriptionJobService : JobService() {
 
     companion object {
         private const val TAG = "TranscriptionJob"
-        private const val EXTRA_URI = "uri"
-        private const val EXTRA_PATH = "path"
         private const val WEBDAV_IMMEDIATE = -1
         private const val WEBDAV_RECOVERY = -2
+        private const val PROGRESS_UPDATE_INTERVAL_MS = 500L
         // Keep only one native inference context alive, including across JobService restarts.
         private val executor = Executors.newSingleThreadExecutor()
 
@@ -218,10 +450,67 @@ class TranscriptionJobService : JobService() {
             schedule(WEBDAV_IMMEDIATE)
         }
 
-        private fun checkpointDir(context: Context) = File(context.cacheDir, "transcription")
+        internal fun hasPending(context: Context, recording: Uri): Boolean {
+            val value = recording.toString()
+            try {
+                val scheduler = context.getSystemService(JobScheduler::class.java)
+                val component = ComponentName(context, TranscriptionJobService::class.java)
+                if (scheduler.allPendingJobs.any { job ->
+                        job.service == component &&
+                            job.extras.getString(TRANSCRIPTION_URI_EXTRA) == value
+                    }
+                ) {
+                    return true
+                }
+            } catch (_: Exception) {
+            }
+            return try {
+                TranscriptionTaskStore(context).list().any { task ->
+                    task.kind == TaskKind.LOCAL && task.isActive && task.sourceUri == value
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
 
-        private fun checkpoint(context: Context, id: Int) =
-            AtomicFile(File(checkpointDir(context), "$id.json"))
+        private fun markCancelledRecord(
+            context: Context,
+            taskId: String,
+            jobId: Int,
+            uri: String?,
+            path: String?,
+        ) {
+            val label = labelForRecording(path, uri)
+            val now = System.currentTimeMillis()
+            TranscriptionTasks.modify(
+                context,
+                taskId,
+                TaskKind.LOCAL,
+                defaultLabel = label,
+                defaultJobId = jobId,
+                defaultSourceUri = uri,
+                defaultSourcePath = path,
+            ) { current ->
+                if (!current.isActive) {
+                    current
+                } else {
+                    current.copy(
+                        status = TaskStatus.CANCELLED,
+                        stage = null,
+                        errorCode = null,
+                        finishedAt = now,
+                        updatedAt = now,
+                        chunksDone = null,
+                        chunksTotal = null,
+                        chunkIndex = null,
+                        decodedSamples = null,
+                        totalSamples = null,
+                        fileIndex = null,
+                        fileCount = null,
+                    )
+                }
+            }
+        }
 
         fun enqueue(context: Context, file: OutputFile) {
             val prefs = Preferences(context)
@@ -233,34 +522,165 @@ class TranscriptionJobService : JobService() {
                 TranscriptionModel.refresh(context)
                 if (!TranscriptionModel.isReady(context)) return
 
+                val jobId = prefs.nextNotificationId
+                val uriString = file.uri.toString()
+                val taskId = localTaskId(jobId)
+                val label = labelForRecording(file.path, uriString)
+                TranscriptionTasks.modify(
+                    context,
+                    taskId,
+                    TaskKind.LOCAL,
+                    defaultLabel = label,
+                    defaultJobId = jobId,
+                    defaultSourceUri = uriString,
+                    defaultSourcePath = file.path,
+                ) { it }
+
                 val extras = PersistableBundle().apply {
-                    putString(EXTRA_URI, file.uri.toString())
-                    putString(EXTRA_PATH, file.path)
+                    putString(TRANSCRIPTION_URI_EXTRA, uriString)
+                    putString(TRANSCRIPTION_PATH_EXTRA, file.path)
                 }
-                val job = JobInfo.Builder(prefs.nextNotificationId, ComponentName(context, TranscriptionJobService::class.java))
+                val job = JobInfo.Builder(jobId, ComponentName(context, TranscriptionJobService::class.java))
                     .setExtras(extras)
                     .setPersisted(true)
                     .setRequiresBatteryNotLow(true)
                 if (context.getSystemService(JobScheduler::class.java).schedule(job.build()) != JobScheduler.RESULT_SUCCESS) {
                     Log.w(TAG, "Could not schedule transcription")
+                    val now = System.currentTimeMillis()
+                    TranscriptionTasks.modifyExisting(context, taskId, skipIfCancelled = true) { current ->
+                        if (!current.isActive) {
+                            current
+                        } else {
+                            current.copy(
+                                status = TaskStatus.FAILED,
+                                stage = null,
+                                errorCode = "scheduling",
+                                finishedAt = now,
+                                updatedAt = now,
+                            )
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Could not schedule transcription (${e.javaClass.simpleName})")
             }
         }
 
+        internal fun cancelTask(context: Context, taskId: String) {
+            val task = TranscriptionTaskStore(context).get(taskId) ?: return
+            if (task.kind != TaskKind.LOCAL || !task.isActive) return
+            val jobId = task.jobId ?: return
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            markCancelledRecord(context, taskId, jobId, task.sourceUri, task.sourcePath)
+            runCatching { scheduler.cancel(jobId) }
+            transcriptionCheckpoint(context, jobId).delete()
+        }
+
+        internal fun retryTask(context: Context, taskId: String): Boolean {
+            val task = TranscriptionTaskStore(context).get(taskId) ?: return false
+            if (task.kind != TaskKind.LOCAL) return false
+            if (task.status != TaskStatus.FAILED && task.status != TaskStatus.CANCELLED) return false
+            val jobId = task.jobId ?: return false
+            val uriString = task.sourceUri ?: return false
+            val path = task.sourcePath ?: return false
+            val prefs = Preferences(context)
+            if (!prefs.transcriptionEnabled || !TranscriptionModel.isReady(context)) return false
+            if (task.status == TaskStatus.CANCELLED) {
+                transcriptionCheckpoint(context, jobId).delete()
+            }
+            val now = System.currentTimeMillis()
+            var claimed = false
+            val updated = TranscriptionTasks.modify(
+                context,
+                taskId,
+                TaskKind.LOCAL,
+                defaultLabel = task.label,
+                defaultJobId = jobId,
+                defaultSourceUri = uriString,
+                defaultSourcePath = path,
+            ) { current ->
+                if (current.status != TaskStatus.FAILED && current.status != TaskStatus.CANCELLED) {
+                    current
+                } else {
+                    claimed = true
+                    current.copy(
+                        status = TaskStatus.QUEUED,
+                        stage = TaskStage.QUEUED,
+                        errorCode = null,
+                        startedAt = null,
+                        finishedAt = null,
+                        chunksDone = null,
+                        chunksTotal = null,
+                        chunkIndex = null,
+                        decodedSamples = null,
+                        totalSamples = null,
+                        fileIndex = null,
+                        fileCount = null,
+                        updatedAt = now,
+                    )
+                }
+            } ?: return false
+            if (!claimed || updated.status != TaskStatus.QUEUED) return false
+
+            val scheduler = context.getSystemService(JobScheduler::class.java)
+            val extras = PersistableBundle().apply {
+                putString(TRANSCRIPTION_URI_EXTRA, uriString)
+                putString(TRANSCRIPTION_PATH_EXTRA, path)
+            }
+            val job = JobInfo.Builder(jobId, ComponentName(context, TranscriptionJobService::class.java))
+                .setExtras(extras)
+                .setPersisted(true)
+                .setRequiresBatteryNotLow(true)
+            if (scheduler.schedule(job.build()) != JobScheduler.RESULT_SUCCESS) {
+                val failedAt = System.currentTimeMillis()
+                TranscriptionTasks.modifyExisting(context, taskId, skipIfCancelled = true) { current ->
+                    current.copy(
+                        status = TaskStatus.FAILED,
+                        stage = null,
+                        errorCode = "scheduling",
+                        finishedAt = failedAt,
+                        updatedAt = failedAt,
+                    )
+                }
+                return false
+            }
+            runCatching {
+                context.getSystemService(NotificationManager::class.java).cancel(TAG, jobId)
+            }
+            return true
+        }
+
         fun cancelPending(context: Context, recording: Uri? = null) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
             val component = ComponentName(context, TranscriptionJobService::class.java)
+            val recordingValue = recording?.toString()
+
+            try {
+                for (task in TranscriptionTaskStore(context).list()) {
+                    if (task.kind != TaskKind.LOCAL || !task.isActive) continue
+                    if (recordingValue != null && task.sourceUri != recordingValue) continue
+                    val jobId = task.jobId ?: continue
+                    markCancelledRecord(context, task.id, jobId, task.sourceUri, task.sourcePath)
+                    runCatching { scheduler.cancel(jobId) }
+                    transcriptionCheckpoint(context, jobId).delete()
+                }
+            } catch (_: Exception) {
+            }
+
             for (job in scheduler.allPendingJobs) {
                 if (job.service == component &&
-                    (recording == null || job.extras.getString(EXTRA_URI) == recording.toString())
+                    (recording == null || job.extras.getString(TRANSCRIPTION_URI_EXTRA) == recordingValue)
                 ) {
+                    if (job.id >= 0) {
+                        val uri = job.extras.getString(TRANSCRIPTION_URI_EXTRA)
+                        val path = job.extras.getString(TRANSCRIPTION_PATH_EXTRA)
+                        markCancelledRecord(context, localTaskId(job.id), job.id, uri, path)
+                    }
                     scheduler.cancel(job.id)
-                    checkpoint(context, job.id).delete()
+                    if (job.id >= 0) transcriptionCheckpoint(context, job.id).delete()
                 }
             }
-            if (recording == null) checkpointDir(context).deleteRecursively()
+            if (recording == null) transcriptionCheckpointDir(context).deleteRecursively()
         }
     }
 }

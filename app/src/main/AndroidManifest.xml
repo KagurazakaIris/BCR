@@ -143,6 +143,14 @@
             android:exported="false" />
 
         <activity
+            android:name=".library.RecordingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".transcription.TranscriptionTasksActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".settings.SettingsActivity"
             android:exported="false" />
 

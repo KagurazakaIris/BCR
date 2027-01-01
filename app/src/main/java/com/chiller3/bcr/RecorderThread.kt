@@ -10,6 +10,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.telecom.Call
@@ -46,6 +47,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
@@ -258,6 +260,12 @@ class RecorderThread(
         val archive = WebDavQueue(context)
         var draft: WebDavQueue.Draft? = null
         var archiveError = false
+        val activeUris = mutableSetOf<Uri>()
+
+        fun trackOutput(document: DocumentFile) {
+            activeUris.add(document.uri)
+            activeOutputUris.add(document.uri)
+        }
 
         startLogcat()
 
@@ -281,7 +289,7 @@ class RecorderThread(
                 val initialPath = outputPath
                 outputDocFile = dirUtils.createFileInDefaultDir(
                     initialPath.value, format.mimeTypeContainer,
-                    draft?.directory ?: prefs.defaultOutputDir)
+                    draft?.directory ?: prefs.defaultOutputDir).also(::trackOutput)
                 outputDocPath = initialPath
 
                 var recordingInfo: RecordingInfo? = null
@@ -335,6 +343,7 @@ class RecorderThread(
                             try {
                                 outputDocFile = dirUtils.moveToOutputDir(
                                     outputDocFile!!, finalPath.value, format.mimeTypeContainer)
+                                    .also(::trackOutput)
                                 outputDocPath = finalPath
                             } catch (e: Exception) {
                                 moveError = if (prefs.hasOutputDirPermissions()) {
@@ -409,26 +418,30 @@ class RecorderThread(
                 Log.w(tag, "Failed to dump logcat", e)
             }
 
-            val outputFile = outputDocFile?.let {
-                OutputFile(
-                    it.uri,
-                    outputFilenameGenerator.redactor.redact(it.uri),
-                    outputDocPath!!.value.joinToString("/"),
-                    moveError,
-                    format.mimeTypeContainer,
-                )
-            }
+            try {
+                val outputFile = outputDocFile?.let {
+                    OutputFile(
+                        it.uri,
+                        outputFilenameGenerator.redactor.redact(it.uri),
+                        outputDocPath!!.value.joinToString("/"),
+                        moveError,
+                        format.mimeTypeContainer,
+                    )
+                }
 
-            if (status != Status.QueuedForWebDav) {
-                draft?.let(archive::abandon)
+                if (status != Status.QueuedForWebDav) {
+                    draft?.let(archive::abandon)
+                }
+                if (archiveError && status == Status.Succeeded) {
+                    Notifications(context).notifyWebDav(
+                        R.string.webdav_notification_queue_error, failed = true)
+                }
+                state = State.COMPLETED
+                listener.onRecordingStateChanged(this)
+                listener.onRecordingCompleted(this, outputFile, additionalFiles, status)
+            } finally {
+                activeUris.forEach(activeOutputUris::remove)
             }
-            if (archiveError && status == Status.Succeeded) {
-                Notifications(context).notifyWebDav(
-                    R.string.webdav_notification_queue_error, failed = true)
-            }
-            state = State.COMPLETED
-            listener.onRecordingStateChanged(this)
-            listener.onRecordingCompleted(this, outputFile, additionalFiles, status)
         }
     }
 
@@ -899,6 +912,9 @@ class RecorderThread(
     }
 
     companion object {
+        private val activeOutputUris = ConcurrentHashMap.newKeySet<Uri>()
+
+        internal fun isActiveOutput(uri: Uri) = uri in activeOutputUris
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
         const val BYTES_PER_SAMPLE = 2

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    SPDX-License-Identifier: GPL-3.0-only
+-->
+<resources>
+    <string name="recordings_title">Recordings</string>
+    <string name="recordings_empty">No recordings</string>
+    <string name="recordings_load_failed">Could not load recordings</string>
+    <string name="recordings_refresh_failed">Could not refresh recordings</string>
+    <string name="recordings_retry">Retry</string>
+    <string name="recordings_refresh">Refresh</string>
+    <string name="recordings_more_actions">More options</string>
+
+    <string name="recordings_playback_title">Playback</string>
+    <string name="recordings_play">Play</string>
+    <string name="recordings_pause">Pause</string>
+    <string name="recordings_playback_failed">Playback failed</string>
+    <string name="recordings_playback_position">%1$s / %2$s</string>
+
+    <string name="recordings_metadata_title">Metadata</string>
+    <string name="recordings_metadata_missing">No metadata</string>
+    <string name="recordings_metadata_failed">Could not load metadata</string>
+    <string name="recordings_transcript_title">Transcript</string>
+    <string name="recordings_transcript_missing">No transcript</string>
+    <string name="recordings_transcript_failed">Could not load transcript</string>
+
+    <string name="recordings_share">Share</string>
+    <string name="recordings_share_failed">Could not share recording</string>
+    <string name="recordings_rename">Rename</string>
+    <string name="recordings_rename_failed">Could not rename recording</string>
+    <string name="recordings_rename_transcription_pending">Wait for transcription to finish before renaming</string>
+    <string name="recordings_rename_title">Rename recording</string>
+    <string name="recordings_name_label">Name</string>
+    <string name="recordings_name_required">Name is required</string>
+    <string name="recordings_delete">Delete</string>
+    <string name="recordings_delete_failed">Could not delete recording</string>
+    <string name="recordings_delete_title">Delete recording?</string>
+    <string name="recordings_delete_message">Delete “%1$s” and its associated metadata and transcript?</string>
+    <string name="recordings_delete_confirm">Delete</string>
+    <string name="recordings_cancel">Cancel</string>
+    <string name="recordings_save">Save</string>
+</resources>

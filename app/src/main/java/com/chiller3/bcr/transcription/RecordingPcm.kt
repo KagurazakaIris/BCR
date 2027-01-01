@@ -34,7 +34,7 @@ object RecordingPcm {
     const val SAMPLE_RATE = 16_000
 
     private const val CHUNK_SECONDS = 15
-    private const val CHUNK_SAMPLES = SAMPLE_RATE * CHUNK_SECONDS
+    internal const val CHUNK_SAMPLES = SAMPLE_RATE * CHUNK_SECONDS
     private const val CODEC_TIMEOUT_US = 10_000L
     private const val CODEC_STALL_TIMEOUT_NS = 10_000_000_000L
     private const val COPY_BUFFER_SIZE = 64 * 1024
@@ -53,18 +53,32 @@ object RecordingPcm {
         context: Context,
         uri: Uri,
         cancelled: () -> Boolean,
+        onProgress: (decodedSamples: Long, totalSamples: Long?) -> Unit = { _, _ -> },
         onChunk: (FloatArray) -> Unit,
     ) {
         checkCancelled(cancelled)
-        val sink = ChunkSink(onChunk)
+        var totalSamples: Long? = null
+        val sink = ChunkSink(
+            onChunk = onChunk,
+            onProgress = { decoded -> onProgress(decoded, totalSamples) },
+        )
         val seekable = openSeekable(context, uri, cancelled)
         try {
             val fd = seekable.pfd.fileDescriptor
             val waveHeader = readBcrWaveHeader(fd)
             if (waveHeader != null) {
+                totalSamples = totalSamplesForWave(
+                    waveHeader.dataSize,
+                    waveHeader.blockAlign,
+                    waveHeader.sampleRate,
+                )
+                onProgress(sink.totalSamples, totalSamples)
                 decodeWave(fd, waveHeader, cancelled, sink)
             } else {
-                decodeWithMedia(fd, cancelled, sink)
+                decodeWithMedia(fd, cancelled, sink) { total ->
+                    totalSamples = total
+                    onProgress(sink.totalSamples, totalSamples)
+                }
             }
         } finally {
             closeQuietly(seekable.pfd)
@@ -72,7 +86,25 @@ object RecordingPcm {
         if (sink.totalSamples == 0L) {
             throw IOException("No audio decoded")
         }
+        onProgress(sink.totalSamples, totalSamples)
         sink.finish()
+    }
+
+    internal fun totalSamplesForWave(dataSize: Long, blockAlign: Int, sampleRate: Int): Long? {
+        if (dataSize <= 0L || blockAlign <= 0 || sampleRate <= 0) return null
+        val frames = dataSize / blockAlign
+        if (frames <= 0L) return null
+        return frames * SAMPLE_RATE / sampleRate
+    }
+
+    internal fun totalSamplesForDuration(durationUs: Long): Long? {
+        if (durationUs <= 0L) return null
+        return durationUs * SAMPLE_RATE / 1_000_000L
+    }
+
+    internal fun chunkCount(totalSamples: Long?): Int? {
+        if (totalSamples == null || totalSamples <= 0L) return null
+        return ((totalSamples + CHUNK_SAMPLES - 1L) / CHUNK_SAMPLES).toInt().coerceAtLeast(1)
     }
 
     private data class Opened(
@@ -212,6 +244,7 @@ object RecordingPcm {
 
     private class ChunkSink(
         private val onChunk: (FloatArray) -> Unit,
+        private val onProgress: (Long) -> Unit,
     ) {
         private val buffer = FloatArray(CHUNK_SAMPLES)
         private var size = 0
@@ -228,6 +261,7 @@ object RecordingPcm {
                     size = 0
                 }
             }
+            onProgress(totalSamples)
         }
 
         fun finish() {
@@ -373,6 +407,7 @@ object RecordingPcm {
         fd: FileDescriptor,
         cancelled: () -> Boolean,
         sink: ChunkSink,
+        onTotalSamples: (Long?) -> Unit,
     ) {
         seekToStart(fd)
         val extractor = MediaExtractor()
@@ -394,6 +429,12 @@ object RecordingPcm {
             if (trackIndex < 0 || format == null) {
                 throw IOException("No audio track found")
             }
+            val durationUs = try {
+                if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else -1L
+            } catch (_: Exception) {
+                -1L
+            }
+            onTotalSamples(totalSamplesForDuration(durationUs))
             extractor.selectTrack(trackIndex)
 
             decodeTrack(extractor, format, cancelled, sink)

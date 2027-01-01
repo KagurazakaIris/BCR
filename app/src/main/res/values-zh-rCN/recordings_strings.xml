@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    SPDX-License-Identifier: GPL-3.0-only
+-->
+<resources>
+    <string name="recordings_title">录音</string>
+    <string name="recordings_empty">暂无录音</string>
+    <string name="recordings_load_failed">无法加载录音</string>
+    <string name="recordings_refresh_failed">无法刷新录音</string>
+    <string name="recordings_retry">重试</string>
+    <string name="recordings_refresh">刷新</string>
+    <string name="recordings_more_actions">更多选项</string>
+
+    <string name="recordings_playback_title">播放</string>
+    <string name="recordings_play">播放</string>
+    <string name="recordings_pause">暂停</string>
+    <string name="recordings_playback_failed">播放失败</string>
+    <string name="recordings_playback_position">%1$s / %2$s</string>
+
+    <string name="recordings_metadata_title">元数据</string>
+    <string name="recordings_metadata_missing">无元数据</string>
+    <string name="recordings_metadata_failed">无法加载元数据</string>
+    <string name="recordings_transcript_title">转录文本</string>
+    <string name="recordings_transcript_missing">无转录文本</string>
+    <string name="recordings_transcript_failed">无法加载转录文本</string>
+
+    <string name="recordings_share">分享</string>
+    <string name="recordings_share_failed">无法分享录音</string>
+    <string name="recordings_rename">重命名</string>
+    <string name="recordings_rename_failed">无法重命名录音</string>
+    <string name="recordings_rename_transcription_pending">转写完成后才能重命名</string>
+    <string name="recordings_rename_title">重命名录音</string>
+    <string name="recordings_name_label">名称</string>
+    <string name="recordings_name_required">名称不能为空</string>
+    <string name="recordings_delete">删除</string>
+    <string name="recordings_delete_failed">无法删除录音</string>
+    <string name="recordings_delete_title">删除录音？</string>
+    <string name="recordings_delete_message">删除“%1$s”及其对应的元数据和转录文本？</string>
+    <string name="recordings_delete_confirm">删除</string>
+    <string name="recordings_cancel">取消</string>
+    <string name="recordings_save">保存</string>
+</resources>

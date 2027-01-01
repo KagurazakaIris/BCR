@@ -44,10 +44,11 @@ fun AppScreen(
     title: @Composable () -> Unit,
     onBack: (() -> Unit)? = null,
     onReset: (() -> Unit)? = null,
+    actions: @Composable () -> Unit = {},
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     content: @Composable (AppScreenParams) -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
-    val snackbarHostState = remember { SnackbarHostState() }
     var showMenu by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -75,6 +76,7 @@ fun AppScreen(
                     }
                 },
                 actions = {
+                    actions()
                     onReset?.let { onClick ->
                         IconButton(onClick = { showMenu = true }) {
                             @SuppressLint("PrivateResource")

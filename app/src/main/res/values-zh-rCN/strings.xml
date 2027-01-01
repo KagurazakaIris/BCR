@@ -12,6 +12,8 @@
 
     <!-- General preferences -->
     <string name="pref_call_recording_name">通话录音</string>
+    <string name="pref_open_recordings">录音库</string>
+    <string name="pref_open_transcription_tasks">转录任务</string>
     <string name="pref_call_recording_desc">录制来电和去电。后台录音需要麦克风和通知权限</string>
 
     <string name="pref_record_rules_name">自动录音规则</string>

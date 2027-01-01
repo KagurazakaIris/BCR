@@ -87,14 +87,15 @@ class WebDavJobService : JobService() {
 
     companion object {
         private const val TAG = "WebDavJobService"
-        private const val IMMEDIATE = 1
-        private const val RECOVERY = 2
+        private const val IMMEDIATE = -3
+        private const val RECOVERY = -4
         private val executor = Executors.newSingleThreadExecutor()
         private val scheduleLock = Any()
 
         internal fun schedule(context: Context, force: Boolean = false) = synchronized(scheduleLock) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
             val component = ComponentName(context, WebDavJobService::class.java)
+            cancelLegacyJobs(scheduler, component)
             fun builder(id: Int) = JobInfo.Builder(id, component)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
@@ -116,8 +117,16 @@ class WebDavJobService : JobService() {
 
         internal fun cancel(context: Context) = synchronized(scheduleLock) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
+            cancelLegacyJobs(scheduler, ComponentName(context, WebDavJobService::class.java))
             scheduler.cancel(IMMEDIATE)
             scheduler.cancel(RECOVERY)
+        }
+
+        private fun cancelLegacyJobs(scheduler: JobScheduler, component: ComponentName) {
+            // Positive IDs also belonged to per-recording transcription jobs.
+            for (id in listOf(1, 2)) {
+                if (scheduler.getPendingJob(id)?.service == component) scheduler.cancel(id)
+            }
         }
     }
 }

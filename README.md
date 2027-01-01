@@ -33,6 +33,7 @@ The first published fork release is **v4.1**, with a dedicated APK signing key. 
 * Auto-record rules
 * Quick settings toggle
 * No persistent notification unless a recording is in progress
+* In-app recording library with playback, metadata, and transcripts
 * Optional offline call transcription with Qwen3-ASR-0.6B
 * Optional WebDAV archiving
 * Supports both Magisk and KernelSU
@@ -86,6 +87,10 @@ As the name alludes, BCR intends to be a basic as possible. The project will hav
     When enabling call recording the first time, BCR will prompt for microphone, notification (Android 13+), call log, contacts, and phone permissions. Only microphone and notification permissions are required for basic call recording functionality. If additional permissions are granted, more information is added to the output filename. For example, the contacts permission will allow the contact name to be added to the filename.
 
     See the [permissions section](#permissions) below for more details about the permissions.
+
+## Recording library
+
+Open **Recordings** from the main screen to play local recordings, view available call metadata and transcripts, or rename and delete the recording with its associated files. The library reads the selected output directory and BCR's fallback directory. Recordings already archived to WebDAV are stored on the server.
 
 ## Recording announcement
 
@@ -199,6 +204,8 @@ Note that due to Android Storage Access Framework's poor performance, using subd
 ## Offline transcription
 
 Offline transcription is off by default. To enable it, confirm the approximately 1.88 GB download from the [official Qwen Hugging Face repository](https://huggingface.co/Qwen/Qwen3-ASR-0.6B). The download waits for an unmetered connection and uses up to about 3.8 GB of storage during installation. Transcription requires an arm64 or x86-64 device with at least 5 GiB of RAM reported by Android.
+
+Open **Transcription tasks** from the main screen to see queued work, the current processing stage and progress, and task results.
 
 After the model is ready, BCR transcribes newly saved recordings in the background and saves a UTF-8 `*.transcript.txt` file next to each recording. Recordings made before the first device unlock are eligible after they move to the output directory or the WebDAV queue becomes accessible. The job may be delayed while the battery is low, and processing on the CPU can take longer than the call itself. Turning transcription off cancels pending local-only jobs and pauses WebDAV entries already waiting for a transcript until transcription is enabled again. The verified model is kept for later use.
 

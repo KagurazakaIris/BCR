@@ -53,12 +53,13 @@ import com.chiller3.bcr.format.AudioSource
 import com.chiller3.bcr.format.Format
 import com.chiller3.bcr.format.NoParamInfo
 import com.chiller3.bcr.format.RangedParamInfo
+import com.chiller3.bcr.library.RecordingsActivity
 import com.chiller3.bcr.output.DaysRetention
 import com.chiller3.bcr.output.Retention
 import com.chiller3.bcr.rule.RecordRulesActivity
-import com.chiller3.bcr.transcription.TranscriptionModel
 import com.chiller3.bcr.transcription.TranscriptionJobService
-import com.chiller3.bcr.webdav.WebDavQueue
+import com.chiller3.bcr.transcription.TranscriptionModel
+import com.chiller3.bcr.transcription.TranscriptionTasksActivity
 import com.chiller3.bcr.ui.AppScreen
 import com.chiller3.bcr.ui.BetterSegmentedShapes
 import com.chiller3.bcr.ui.Preference
@@ -68,6 +69,7 @@ import com.chiller3.bcr.ui.PreferenceGap
 import com.chiller3.bcr.ui.PreferencesChangedEffect
 import com.chiller3.bcr.ui.SwitchPreference
 import com.chiller3.bcr.ui.theme.AppTheme
+import com.chiller3.bcr.webdav.WebDavQueue
 import kotlinx.coroutines.delay
 
 private const val TAG = "SettingsScreen"
@@ -236,6 +238,10 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             forceDirectBoot = forceDirectBoot,
             transcriptionEnabled = transcriptionEnabled,
             transcriptionState = transcriptionState,
+            onRecordings = { context.startActivity(Intent(context, RecordingsActivity::class.java)) },
+            onTranscriptionTasks = {
+                context.startActivity(Intent(context, TranscriptionTasksActivity::class.java))
+            },
             onCallRecordingChange = { enabled ->
                 if (!enabled || Permissions.haveRequired(context)) {
                     prefs.isCallRecordingEnabled = enabled
@@ -416,11 +422,31 @@ private fun SettingsContent(
     onForceDirectBootChange: (Boolean) -> Unit,
     onMigrateDirectBoot: () -> Unit,
     onSaveLogs: () -> Unit,
+    onRecordings: () -> Unit = {},
+    onTranscriptionTasks: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(),
 ) {
     var showMinDurationDialog by rememberSaveable { mutableStateOf(false) }
 
     PreferenceColumn(contentPadding = contentPadding) {
+        item(key = "recordings_library") {
+            Preference(
+                onClick = onRecordings,
+                shapes = BetterSegmentedShapes.top(),
+                title = { Text(text = stringResource(R.string.pref_open_recordings)) },
+                modifier = Modifier.animateItem(),
+            )
+        }
+
+        item(key = "transcription_tasks") {
+            Preference(
+                onClick = onTranscriptionTasks,
+                shapes = BetterSegmentedShapes.bottom(),
+                title = { Text(text = stringResource(R.string.pref_open_transcription_tasks)) },
+                modifier = Modifier.animateItem(),
+            )
+        }
+
         item(key = "general") {
             PreferenceCategory(
                 title = { Text(text = stringResource(R.string.pref_header_general)) },

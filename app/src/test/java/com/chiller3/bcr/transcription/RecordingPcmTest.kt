@@ -7,6 +7,7 @@ package com.chiller3.bcr.transcription
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -14,6 +15,39 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 class RecordingPcmTest {
+    @Test
+    fun chunkCountUsesKnownDurationOnly() {
+        assertNull(RecordingPcm.chunkCount(null))
+        assertNull(RecordingPcm.chunkCount(0L))
+        assertEquals(1, RecordingPcm.chunkCount(1L))
+        assertEquals(1, RecordingPcm.chunkCount(RecordingPcm.CHUNK_SAMPLES.toLong()))
+        assertEquals(2, RecordingPcm.chunkCount(RecordingPcm.CHUNK_SAMPLES + 1L))
+    }
+
+    @Test
+    fun totalSamplesFromWaveHeader() {
+        // 10 seconds of 48 kHz stereo PCM16.
+        val dataSize = 48_000L * 10 * 2 * 2
+        assertEquals(160_000L, RecordingPcm.totalSamplesForWave(dataSize, 4, 48_000))
+        assertNull(RecordingPcm.totalSamplesForWave(0L, 4, 48_000))
+        assertNull(RecordingPcm.totalSamplesForWave(100L, 0, 48_000))
+    }
+
+    @Test
+    fun totalSamplesFromDuration() {
+        assertEquals(160_000L, RecordingPcm.totalSamplesForDuration(10_000_000L))
+        assertNull(RecordingPcm.totalSamplesForDuration(0L))
+        assertNull(RecordingPcm.totalSamplesForDuration(-1L))
+    }
+
+    @Test
+    fun taskLabelHidesDirectories() {
+        assertEquals("call.m4a", sanitizeTaskLabel(" /storage/emulated/0/Recordings/call.m4a "))
+        assertEquals("call.m4a", sanitizeTaskLabel("/storage/emulated/0/Recordings/call.m4a"))
+        assertNull(sanitizeTaskLabel("  "))
+        assertEquals(120, sanitizeTaskLabel("a".repeat(200))!!.length)
+    }
+
     @Test
     fun resamplerPassThroughIsExact() {
         val input = floatArrayOf(0.25f, -0.5f, 0.75f, -1f, 1f)

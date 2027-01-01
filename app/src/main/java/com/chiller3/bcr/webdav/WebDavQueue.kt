@@ -13,13 +13,20 @@ import androidx.core.net.toUri
 import com.chiller3.bcr.Notifications
 import com.chiller3.bcr.Preferences
 import com.chiller3.bcr.R
+import com.chiller3.bcr.transcription.TaskKind
+import com.chiller3.bcr.transcription.TaskStage
+import com.chiller3.bcr.transcription.TaskStatus
 import com.chiller3.bcr.transcription.TranscriptionJobService
 import com.chiller3.bcr.transcription.TranscriptionOutput
+import com.chiller3.bcr.transcription.TranscriptionTasks
+import com.chiller3.bcr.transcription.isActive
+import com.chiller3.bcr.transcription.webDavTaskId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -57,6 +64,17 @@ internal class WebDavQueue(context: Context) {
     class Draft internal constructor(val directory: File, internal val destination: String)
 
     data class Attachment(val file: File, val basename: String, val mimeType: String)
+
+    data class TaskSnapshot(
+        val id: String,
+        val label: String?,
+        val transcriptionRequired: Boolean,
+        val error: String?,
+        val fileCount: Int,
+        val checkpointPresent: Boolean,
+        val retryable: Boolean,
+        val uploadActive: Boolean,
+    )
 
     @Serializable
     private data class QueuedFile(val path: String, val name: String, val mimeType: String)
@@ -205,9 +223,139 @@ internal class WebDavQueue(context: Context) {
             manifest(entry)?.let { it.transcriptionRequired != false } == true
     }
 
+    fun taskSnapshots(): List<TaskSnapshot> {
+        val active = synchronized(activeUploads) { activeUploads.toSet() }
+        return synchronized(lock) {
+            if (!unlocked) return emptyList()
+            val prefs = Preferences(app)
+            val settings = runCatching { settingsStore.read() }.getOrNull()
+            val routingValue = runCatching { routing.readOrNull() }.getOrNull()
+            val settingsEnabled = settings != null && settings.enabled &&
+                routingValue == settings.destination
+            val currentDestination = settings?.destination
+            entries().mapNotNull { entry ->
+                val id = entry.name.removePrefix(READY)
+                val manifest = manifest(entry)
+                val error = runCatching { File(entry, ERROR).readText() }.getOrNull()?.let { text ->
+                    runCatching { Json.decodeFromString<Blocked>(text) }
+                        .getOrElse { Blocked("local", null) }
+                }?.reason ?: if (manifest == null) "local" else null
+                val verified = File(entry, VERIFIED).exists()
+                val required = manifest?.transcriptionRequired ?: ((!verified) &&
+                    prefs.transcriptionEnabled)
+                if (!required && manifest?.hasTranscript != true) return@mapNotNull null
+                val label = manifest?.let { taskLabel(it, id) }
+                val matches = manifest != null && currentDestination != null &&
+                    manifest.destination == currentDestination
+                val retryable = error != null && settingsEnabled && matches &&
+                    (!required || prefs.transcriptionEnabled)
+                TaskSnapshot(
+                    id = id,
+                    label = label,
+                    transcriptionRequired = required,
+                    error = error,
+                    fileCount = manifest?.files?.size ?: 0,
+                    checkpointPresent = File(entry, TRANSCRIPTION_PROGRESS).isFile,
+                    retryable = retryable,
+                    uploadActive = id in active,
+                )
+            }
+        }
+    }
+
+    fun readTranscriptionCheckpointChunks(entryId: String): Int? = synchronized(lock) {
+        if (!unlocked) return null
+        val entry = entries().firstOrNull { it.name.removePrefix(READY) == entryId }
+            ?: return null
+        return readCheckpointChunks(File(entry, TRANSCRIPTION_PROGRESS))
+    }
+
+    private fun readCheckpointChunks(file: File): Int? = try {
+        val text = file.readText(Charsets.UTF_8)
+        JSONObject(text).optInt("chunks", 0).takeIf { it > 0 }
+    } catch (_: Exception) {
+        null
+    }
+
+    private val Manifest.hasTranscript: Boolean
+        get() = files.any {
+            it.mimeType == TranscriptionOutput.MIME_TYPE && it.name.endsWith(".transcript.txt")
+        }
+
+    private fun taskLabel(manifest: Manifest, id: String): String? {
+        val file = manifest.files.firstOrNull { it.mimeType.startsWith("audio/") }
+            ?: manifest.files.firstOrNull() ?: return null
+        val name = file.name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        val suffix = "-$id"
+        val stripped = if (base.endsWith(suffix)) base.dropLast(suffix.length) else base
+        return (stripped.ifBlank { base } + ext).take(120)
+    }
+
+    private fun markWebDavQueued(
+        taskId: String,
+        label: String?,
+        stage: TaskStage,
+        chunks: Int? = null,
+    ) {
+        val now = System.currentTimeMillis()
+        TranscriptionTasks.modifyExisting(app, taskId, skipIfCancelled = true) { current ->
+            if (current.status == TaskStatus.CANCELLED || current.status == TaskStatus.COMPLETED) {
+                current
+            } else {
+                current.copy(
+                    status = TaskStatus.QUEUED,
+                    stage = stage,
+                    errorCode = null,
+                    finishedAt = null,
+                    startedAt = null,
+                    chunksDone = chunks ?: current.chunksDone,
+                    chunksTotal = if (stage == TaskStage.WAITING_TRANSCRIPTION) {
+                        current.chunksTotal
+                    } else {
+                        null
+                    },
+                    chunkIndex = null,
+                    decodedSamples = null,
+                    totalSamples = null,
+                    fileIndex = null,
+                    fileCount = null,
+                    label = current.label ?: label,
+                    updatedAt = now,
+                )
+            }
+        }
+    }
+
+    private fun markWebDavFailed(taskId: String, label: String?, error: String) {
+        val now = System.currentTimeMillis()
+        TranscriptionTasks.modify(app, taskId, TaskKind.WEBDAV, defaultLabel = label) { current ->
+            if (current.status == TaskStatus.CANCELLED || current.status == TaskStatus.COMPLETED) {
+                current
+            } else {
+                current.copy(
+                    status = TaskStatus.FAILED,
+                    stage = null,
+                    errorCode = error,
+                    finishedAt = now,
+                    updatedAt = now,
+                    chunksDone = null,
+                    chunksTotal = null,
+                    chunkIndex = null,
+                    decodedSamples = null,
+                    fileIndex = null,
+                    fileCount = null,
+                    label = current.label ?: label,
+                )
+            }
+        }
+    }
+
     fun prepareTranscripts(
         stopped: () -> Boolean,
-        transcribe: (Uri, AtomicFile, () -> Boolean) -> String,
+        transcribe: (taskId: String, Uri, AtomicFile, () -> Boolean) -> String,
     ) {
         fun checkActive() {
             if (stopped()) throw InterruptedIOException()
@@ -222,13 +370,42 @@ internal class WebDavQueue(context: Context) {
                 val manifest = uploadManifest(entry) ?: continue
                 if (manifest.transcriptionRequired != true) continue
                 val checkpoint = AtomicFile(File(entry, TRANSCRIPTION_PROGRESS))
+                val entryId = entry.name.removePrefix(READY)
+                val taskId = webDavTaskId(entryId)
+                val label = taskLabel(manifest, entryId)
+                val startedAt = System.currentTimeMillis()
+                TranscriptionTasks.modify(
+                    app,
+                    taskId,
+                    TaskKind.WEBDAV,
+                    defaultLabel = label,
+                ) { current ->
+                    if (current.status == TaskStatus.CANCELLED) {
+                        current
+                    } else {
+                        current.copy(
+                            status = TaskStatus.RUNNING,
+                            stage = TaskStage.PREPARING,
+                            errorCode = null,
+                            startedAt = current.startedAt ?: startedAt,
+                            finishedAt = null,
+                            updatedAt = startedAt,
+                            label = current.label ?: label,
+                            chunkIndex = null,
+                            decodedSamples = null,
+                            totalSamples = null,
+                            fileIndex = null,
+                            fileCount = null,
+                        )
+                    }
+                }
                 try {
                     val audio = manifest.files.first { it.mimeType.startsWith("audio/") }
                     val source = payload(entry, audio)
                     if (!source.isFile) throw FileNotFoundException()
                     val name = "${audio.name.substringBeforeLast('.')}.transcript.txt"
                     val transcript = QueuedFile(name, name, TranscriptionOutput.MIME_TYPE)
-                    val text = transcribe(source.toUri(), checkpoint, stopped)
+                    val text = transcribe(taskId, source.toUri(), checkpoint, stopped)
                     checkActive()
                     val target = payload(entry, transcript)
                     AtomicFile(target).write(text)
@@ -240,18 +417,72 @@ internal class WebDavQueue(context: Context) {
                         ))
                         checkpoint.delete()
                     }
+                    TranscriptionTasks.modifyExisting(app, taskId, skipIfCancelled = true) { current ->
+                        if (!current.isActive || current.stage == TaskStage.UPLOADING) {
+                            current
+                        } else {
+                            val now = System.currentTimeMillis()
+                            current.copy(
+                                status = TaskStatus.QUEUED,
+                                stage = TaskStage.WAITING_UPLOAD,
+                                errorCode = null,
+                                finishedAt = null,
+                                startedAt = null,
+                                chunksDone = null,
+                                chunksTotal = null,
+                                chunkIndex = null,
+                                decodedSamples = null,
+                                totalSamples = null,
+                                fileIndex = null,
+                                fileCount = null,
+                                label = current.label ?: label,
+                                updatedAt = now,
+                            )
+                        }
+                    }
                     prepared = true
                 } catch (e: InterruptedIOException) {
-                    if (stopped()) throw e
+                    if (stopped()) {
+                        markWebDavQueued(
+                            taskId,
+                            label,
+                            TaskStage.WAITING_TRANSCRIPTION,
+                            readCheckpointChunks(File(entry, TRANSCRIPTION_PROGRESS)),
+                        )
+                        throw e
+                    }
                     blockTranscription(entry, checkpoint)
+                    markWebDavFailed(taskId, label, "transcription")
                     blocked = true
                 } catch (_: Exception) {
-                    checkActive()
+                    try {
+                        checkActive()
+                    } catch (interrupted: InterruptedIOException) {
+                        markWebDavQueued(
+                            taskId,
+                            label,
+                            TaskStage.WAITING_TRANSCRIPTION,
+                            readCheckpointChunks(File(entry, TRANSCRIPTION_PROGRESS)),
+                        )
+                        throw interrupted
+                    }
                     blockTranscription(entry, checkpoint)
+                    markWebDavFailed(taskId, label, "transcription")
                     blocked = true
                 } catch (_: LinkageError) {
-                    checkActive()
+                    try {
+                        checkActive()
+                    } catch (interrupted: InterruptedIOException) {
+                        markWebDavQueued(
+                            taskId,
+                            label,
+                            TaskStage.WAITING_TRANSCRIPTION,
+                            readCheckpointChunks(File(entry, TRANSCRIPTION_PROGRESS)),
+                        )
+                        throw interrupted
+                    }
                     blockTranscription(entry, checkpoint)
+                    markWebDavFailed(taskId, label, "transcription")
                     blocked = true
                 }
             }
@@ -361,17 +592,82 @@ internal class WebDavQueue(context: Context) {
                 continue
             }
             if (manifest.transcriptionRequired == true) continue
+            val entryId = entry.name.removePrefix(READY)
+            val taskId = webDavTaskId(entryId).takeIf { manifest.hasTranscript }
+            val label = taskLabel(manifest, entryId)
             var remoteName: String? = null
+            var uploadStarted = false
+            var taskTerminal = false
             try {
                 if (settings != readSettings()) break
                 val verified = File(entry, VERIFIED)
+                val startedAt = System.currentTimeMillis()
+                if (taskId != null) TranscriptionTasks.modify(app, taskId, TaskKind.WEBDAV, defaultLabel = label) { current ->
+                    if (current.status == TaskStatus.CANCELLED) {
+                        current
+                    } else {
+                        current.copy(
+                            status = TaskStatus.RUNNING,
+                            stage = TaskStage.UPLOADING,
+                            errorCode = null,
+                            startedAt = current.startedAt ?: startedAt,
+                            finishedAt = null,
+                            updatedAt = startedAt,
+                            label = current.label ?: label,
+                            chunksDone = null,
+                            chunksTotal = null,
+                            chunkIndex = null,
+                            decodedSamples = null,
+                            totalSamples = null,
+                            fileIndex = if (manifest.files.isEmpty()) null else 1,
+                            fileCount = manifest.files.size,
+                        )
+                    }
+                }
+                if (taskId != null) {
+                    synchronized(activeUploads) { activeUploads.add(entryId) }
+                    uploadStarted = true
+                }
                 if (AtomicFile(verified).readOrNull() != VERIFIED) {
+                    var fileIndex = 0
                     for (file in manifest.files) {
                         if (settings != readSettings()) return DrainResult(retry, archived, blocked)
                         remoteName = file.name
+                        fileIndex++
+                        val now = System.currentTimeMillis()
+                        if (taskId != null) TranscriptionTasks.modifyExisting(app, taskId, skipIfCancelled = true) { current ->
+                            if (current.status == TaskStatus.CANCELLED) {
+                                current
+                            } else {
+                                current.copy(
+                                    status = TaskStatus.RUNNING,
+                                    stage = TaskStage.UPLOADING,
+                                    errorCode = null,
+                                    fileIndex = fileIndex,
+                                    fileCount = manifest.files.size,
+                                    updatedAt = now,
+                                )
+                            }
+                        }
                         val local = payload(entry, file)
                         if (!local.isFile) throw FileNotFoundException()
                         client.archive(local, file.name, file.mimeType)
+                    }
+                } else if (taskId != null) {
+                    val now = System.currentTimeMillis()
+                    TranscriptionTasks.modifyExisting(app, taskId, skipIfCancelled = true) { current ->
+                        if (current.status == TaskStatus.CANCELLED) {
+                            current
+                        } else {
+                            current.copy(
+                                status = TaskStatus.RUNNING,
+                                stage = TaskStage.UPLOADING,
+                                errorCode = null,
+                                fileIndex = manifest.files.size.coerceAtLeast(1),
+                                fileCount = manifest.files.size,
+                                updatedAt = now,
+                            )
+                        }
                     }
                 }
                 synchronized(lock) {
@@ -393,8 +689,33 @@ internal class WebDavQueue(context: Context) {
                     done.deleteRecursively()
                     archived = true
                 }
+                val finishedAt = System.currentTimeMillis()
+                if (taskId != null) TranscriptionTasks.modifyExisting(app, taskId, skipIfCancelled = true) { current ->
+                    if (current.status == TaskStatus.CANCELLED) {
+                        current
+                    } else {
+                        current.copy(
+                            status = TaskStatus.COMPLETED,
+                            stage = TaskStage.DONE,
+                            errorCode = null,
+                            finishedAt = finishedAt,
+                            updatedAt = finishedAt,
+                            chunkIndex = null,
+                            decodedSamples = null,
+                            fileIndex = null,
+                            fileCount = null,
+                        )
+                    }
+                }
+                taskTerminal = true
             } catch (e: IOException) {
-                checkActive()
+                try {
+                    checkActive()
+                } catch (interrupted: InterruptedIOException) {
+                    if (taskId != null) markWebDavQueued(taskId, label, TaskStage.WAITING_UPLOAD)
+                    taskTerminal = true
+                    throw interrupted
+                }
                 val error = when (e) {
                     is WebDavClient.VerificationFailure -> "verification"
                     is WebDavClient.HttpFailure -> if (e.retryable) null else "http:${e.status}"
@@ -404,14 +725,24 @@ internal class WebDavQueue(context: Context) {
                 }
                 if (error == null) {
                     retry = true
+                    if (taskId != null) markWebDavQueued(taskId, label, TaskStage.WAITING_UPLOAD)
+                    taskTerminal = true
                 } else {
                     synchronized(lock) {
                         if (settings != readSettings()) return DrainResult(retry, archived, blocked)
                         AtomicFile(File(entry, ERROR)).write(Json.encodeToString(Blocked(error, remoteName)))
                     }
                     blocked = true
+                    if (taskId != null) markWebDavFailed(taskId, label, error)
+                    taskTerminal = true
                 }
             } finally {
+                if (uploadStarted && taskId != null) {
+                    synchronized(activeUploads) { activeUploads.remove(entryId) }
+                    if (!taskTerminal) {
+                        markWebDavQueued(taskId, label, TaskStage.WAITING_UPLOAD)
+                    }
+                }
                 changed()
             }
         }
@@ -430,7 +761,7 @@ internal class WebDavQueue(context: Context) {
 
     private fun manifest(entry: File): Manifest? = synchronized(lock) {
         runCatching {
-            AtomicFile(File(entry, MANIFEST)).readOrNull()?.let { Json.decodeFromString<Manifest>(it) }
+            Json.decodeFromString<Manifest>(File(entry, MANIFEST).readText())
         }.getOrNull()
     }
 
@@ -502,6 +833,7 @@ internal class WebDavQueue(context: Context) {
         private val recoveryExecutor = Executors.newSingleThreadExecutor()
         private val version = MutableStateFlow(0L)
         val changes = version.asStateFlow()
+        private val activeUploads = mutableSetOf<String>()
 
         private fun changed() = version.update { it + 1 }
     }

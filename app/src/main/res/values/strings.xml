@@ -12,6 +12,8 @@
 
     <!-- General preferences -->
     <string name="pref_call_recording_name">Call recording</string>
+    <string name="pref_open_recordings">Recordings</string>
+    <string name="pref_open_transcription_tasks">Transcription tasks</string>
     <string name="pref_call_recording_desc">Record incoming and outgoing phone calls. Microphone and notification permissions are required for recording in the background.</string>
 
     <string name="pref_record_rules_name">Auto-record rules</string>
