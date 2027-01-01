@@ -82,12 +82,13 @@ internal class TranscriptionOutput private constructor(
                     ?: throw IOException("Could not open transcript for writing")
                 stream.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
                 checkStopped()
-                if (temp.renameTo(name)) {
+                if (temp.renameTo(name) && temp.name == name) {
                     published = true
                     return temp
                 }
-                // Some providers cannot replace an existing document by rename. The text was
-                // fully written and checked above, so only now truncate the old document.
+                // Some providers auto-rename a conflicting document instead of replacing it.
+                // The text was fully written and checked above, so only now truncate the old
+                // document in place.
                 val existingStream = context.contentResolver.openOutputStream(current.uri, "wt")
                     ?: throw IOException("Could not open transcript for writing")
                 existingStream.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
@@ -105,8 +106,10 @@ internal class TranscriptionOutput private constructor(
         val output = parent.createFileCompat(MIME_TYPE, "$baseName.transcript")
             ?: throw IOException("Could not create transcript")
         try {
-            if (output.name != name && !output.renameTo(name)) {
-                throw IOException("Could not name transcript")
+            if (output.name != name) {
+                if (!output.renameTo(name) || output.name != name) {
+                    throw IOException("Could not name transcript")
+                }
             }
             val stream = context.contentResolver.openOutputStream(output.uri, "wt")
                 ?: throw IOException("Could not open transcript for writing")
