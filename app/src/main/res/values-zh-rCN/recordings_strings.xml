@@ -5,7 +5,7 @@
 <resources>
     <string name="recordings_title">录音</string>
     <string name="recordings_empty">暂无录音</string>
-    <string name="recordings_search">搜索录音</string>
+    <string name="recordings_search">搜索转写内容或电话号码</string>
     <string name="recordings_search_clear">清除搜索</string>
     <string name="recordings_search_no_results">没有匹配的录音</string>
     <string name="recordings_transcription_tasks">转录任务</string>

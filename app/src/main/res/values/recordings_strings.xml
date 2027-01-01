@@ -5,7 +5,7 @@
 <resources>
     <string name="recordings_title">Recordings</string>
     <string name="recordings_empty">No recordings</string>
-    <string name="recordings_search">Search recordings</string>
+    <string name="recordings_search">Search transcripts or phone numbers</string>
     <string name="recordings_search_clear">Clear search</string>
     <string name="recordings_search_no_results">No matching recordings</string>
     <string name="recordings_transcription_tasks">Tasks</string>

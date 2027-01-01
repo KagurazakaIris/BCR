@@ -108,9 +108,7 @@ internal fun RecordingsScreen(
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedUris by viewModel.selectedUris.collectAsStateWithLifecycle()
     val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
-    val visibleRecordings = remember(listState.recordings, listState.query) {
-        listState.visibleRecordings
-    }
+    val visibleRecordings = listState.visibleRecordings
 
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -263,7 +261,8 @@ internal fun RecordingsScreen(
                 if (isSelectionMode) {
                     TextButton(
                         onClick = viewModel::toggleSelectAll,
-                        enabled = !isChanging && !isTranscribing && visibleRecordings.isNotEmpty(),
+                        enabled = !isChanging && !isTranscribing && !listState.isSearching &&
+                            visibleRecordings.isNotEmpty(),
                     ) {
                         Text(
                             text = stringResource(
@@ -277,7 +276,8 @@ internal fun RecordingsScreen(
                     }
                     TextButton(
                         onClick = viewModel::transcribeSelected,
-                        enabled = !isChanging && !isTranscribing && selectedUris.isNotEmpty(),
+                        enabled = !isChanging && !isTranscribing && !listState.isSearching &&
+                            selectedUris.isNotEmpty(),
                     ) {
                         Text(
                             text = stringResource(
@@ -302,7 +302,7 @@ internal fun RecordingsScreen(
                     if (visibleRecordings.isNotEmpty()) {
                         TextButton(
                             onClick = viewModel::enterSelectionMode,
-                            enabled = !isChanging && !isTranscribing,
+                            enabled = !isChanging && !isTranscribing && !listState.isSearching,
                         ) {
                             Text(text = stringResource(R.string.recordings_select))
                         }
@@ -389,7 +389,7 @@ internal fun RecordingsScreen(
                 state = listState,
                 selectionMode = isSelectionMode,
                 selectedUris = selectedUris,
-                enabled = !isChanging && !isTranscribing,
+                enabled = !isChanging && !isTranscribing && !listState.isSearching,
                 onOpen = viewModel::openRecording,
                 onToggleSelection = viewModel::toggleSelection,
                 onEnterSelection = viewModel::enterSelectionMode,
@@ -449,9 +449,7 @@ private fun RecordingsListContent(
     val context = LocalContext.current
     val resources = LocalResources.current
     val selectLabel = stringResource(R.string.recordings_select)
-    val visibleRecordings = remember(state.recordings, state.query) {
-        state.visibleRecordings
-    }
+    val visibleRecordings = state.visibleRecordings
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (state.recordings.isNotEmpty() || state.query.isNotEmpty()) {
@@ -479,6 +477,13 @@ private fun RecordingsListContent(
                 }
                 state.recordings.isEmpty() -> {
                     CenteredMessage(message = stringResource(R.string.recordings_empty))
+                }
+                state.isSearching && visibleRecordings.isEmpty() -> {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter),
+                    )
                 }
                 visibleRecordings.isEmpty() -> {
                     CenteredMessage(message = stringResource(R.string.recordings_search_no_results))
@@ -568,7 +573,7 @@ private fun RecordingsListContent(
                             )
                         }
                     }
-                    if (state.isRefreshing) {
+                    if (state.isRefreshing || state.isSearching) {
                         LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()

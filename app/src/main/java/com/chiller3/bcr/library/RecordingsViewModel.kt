@@ -15,6 +15,8 @@ import com.chiller3.bcr.transcription.TranscriptionJobService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,15 +38,14 @@ internal data class RecordingDetails(
 
 internal data class RecordingsListState(
     val recordings: List<LibraryRecording> = emptyList(),
+    val visibleRecordings: List<LibraryRecording> = emptyList(),
     val query: String = "",
+    val isSearching: Boolean = false,
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val hasLoaded: Boolean = false,
     val loadFailed: Boolean = false,
 )
-
-internal val RecordingsListState.visibleRecordings: List<LibraryRecording>
-    get() = filterRecordingsBySearch(recordings, query)
 
 internal data class RecordingsAlert(
     val id: Long,
@@ -95,6 +96,8 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
 
     private var listJob: Job? = null
     private var transcriptJob: Job? = null
+    private var searchJob: Job? = null
+    private var searchRequestId = 0L
     private var nextAlertId = 0L
 
     init {
@@ -115,9 +118,17 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
         listJob = viewModelScope.launch {
             try {
                 val recordings = repository.list()
+                searchJob?.cancel()
+                searchJob = null
+                searchRequestId++
+                val query = _listState.value.query
+                val parsedQuery = parseRecordingSearchQuery(query)
+                val needsSearch = query.isNotBlank() && !parsedQuery.isEmpty
                 _listState.update { state ->
                     state.copy(
                         recordings = recordings,
+                        visibleRecordings = if (needsSearch) emptyList() else recordings,
+                        isSearching = needsSearch,
                         isLoading = false,
                         isRefreshing = false,
                         hasLoaded = true,
@@ -126,6 +137,9 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
                 }
                 syncSelectedWithList(recordings)
                 syncSelectionWithVisible()
+                if (needsSearch) {
+                    startSearch(query, recordings)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -155,8 +169,95 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
 
     fun setSearchQuery(query: String) {
         if (_listState.value.query == query) return
-        _listState.update { it.copy(query = query) }
+        searchJob?.cancel()
+        searchJob = null
+        searchRequestId++
+        if (query.isBlank()) {
+            _listState.update { state ->
+                state.copy(
+                    query = query,
+                    visibleRecordings = state.recordings,
+                    isSearching = false,
+                )
+            }
+            syncSelectionWithVisible()
+            return
+        }
+        _listState.update { state ->
+            state.copy(
+                query = query,
+                visibleRecordings = emptyList(),
+                isSearching = true,
+            )
+        }
         syncSelectionWithVisible()
+        startSearch(query, _listState.value.recordings)
+    }
+
+    private fun startSearch(query: String, recordings: List<LibraryRecording>) {
+        searchJob?.cancel()
+        val requestId = ++searchRequestId
+        val parsedQuery = parseRecordingSearchQuery(query)
+        if (parsedQuery.isEmpty) {
+            _listState.update { state ->
+                if (state.query == query) {
+                    state.copy(visibleRecordings = recordings, isSearching = false)
+                } else {
+                    state
+                }
+            }
+            syncSelectionWithVisible()
+            return
+        }
+        searchJob = viewModelScope.launch {
+            try {
+                delay(SEARCH_DEBOUNCE_MS)
+                val results = searchRecordings(parsedQuery, recordings)
+                if (requestId != searchRequestId || _listState.value.query != query) return@launch
+                _listState.update { state ->
+                    if (state.query == query) {
+                        state.copy(visibleRecordings = results, isSearching = false)
+                    } else {
+                        state
+                    }
+                }
+                syncSelectionWithVisible()
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun searchRecordings(
+        query: RecordingSearchQuery,
+        recordings: List<LibraryRecording>,
+    ): List<LibraryRecording> = withContext(Dispatchers.IO) {
+        val results = ArrayList<LibraryRecording>()
+        for (recording in recordings) {
+            ensureActive()
+            if (recordingMatchesSearch(query, recording)) {
+                results.add(recording)
+            }
+        }
+        results
+    }
+
+    private suspend fun recordingMatchesSearch(
+        query: RecordingSearchQuery,
+        recording: LibraryRecording,
+    ): Boolean {
+        val phoneNumber = recording.callInfo?.phoneNumber
+        val remainingTokens = query.unmatchedTokens(phoneNumber)
+        if (remainingTokens.isEmpty()) return true
+        val transcriptUri = recording.transcriptUri ?: return false
+        val matcher = TranscriptSearchMatcher(remainingTokens.map { it.text })
+        return try {
+            repository.matchesText(transcriptUri, matcher)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun syncSelectedWithList(recordings: List<LibraryRecording>) {
@@ -347,7 +448,9 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
             _listState.update { state ->
                 state.copy(
                     recordings = state.recordings
-                        .map { if (it.uri == recording.uri) updated else it }
+                        .map { if (it.uri == recording.uri) updated else it },
+                    visibleRecordings = state.visibleRecordings
+                        .map { if (it.uri == recording.uri) updated else it },
                 )
             }
             if (_details.value?.recording?.uri == recording.uri && updated != recording) {
@@ -362,7 +465,11 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
             pausePlayback()
             repository.delete(recording, includeCompanions)
             _listState.update { state ->
-                state.copy(recordings = state.recordings.filterNot { it.uri == recording.uri })
+                state.copy(
+                    recordings = state.recordings.filterNot { it.uri == recording.uri },
+                    visibleRecordings = state.visibleRecordings
+                        .filterNot { it.uri == recording.uri },
+                )
             }
             if (_details.value?.recording?.uri == recording.uri) {
                 closeRecording()
@@ -430,11 +537,13 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
     }
 
     override fun onCleared() {
+        searchJob?.cancel()
         player.release()
         super.onCleared()
     }
 
     companion object {
         private const val TAG = "RecordingsViewModel"
+        private const val SEARCH_DEBOUNCE_MS = 250L
     }
 }
