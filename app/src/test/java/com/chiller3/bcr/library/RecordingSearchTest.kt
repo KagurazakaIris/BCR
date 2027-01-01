@@ -90,6 +90,15 @@ class RecordingSearchTest {
         assertFalse(matchesRecordingSearch(item, "12079460958"))
         assertFalse(matchesRecordingSearch(item, "+1 20 7946 0958"))
         assertFalse(matchesRecordingSearch(item, "02079460959"))
+
+        val countryCodeBypass = fields(
+            name = "call.m4a",
+            phoneNumber = "+44 20 7946 0951",
+        )
+        assertTrue(matchesRecordingSearch(countryCodeBypass, "+44 20 7946 0951"))
+        assertTrue(matchesRecordingSearch(countryCodeBypass, "020 7946 0951"))
+        assertFalse(matchesRecordingSearch(countryCodeBypass, "+1 20 7946 0951"))
+        assertFalse(matchesRecordingSearch(countryCodeBypass, "1 20 7946 0951"))
     }
 
     @Test
@@ -204,6 +213,33 @@ class RecordingSearchTest {
 
         val lettersBetweenGroups = fields(name = "call 555a123b4567.m4a")
         assertFalse(matchesRecordingSearch(lettersBetweenGroups, "5551234567"))
+    }
+
+    @Test
+    fun doesNotJoinDigitsAcrossPathSeparators() {
+        val slashed = fields(
+            name = "call.m4a",
+            relativePath = "2024/05/01/call.m4a",
+        )
+        assertFalse(matchesRecordingSearch(slashed, "20240501"))
+
+        val backslashed = fields(
+            name = "call.m4a",
+            relativePath = "2024\\05\\01\\call.m4a",
+        )
+        assertFalse(matchesRecordingSearch(backslashed, "20240501"))
+
+        val slashedDirectory = fields(
+            name = "call.m4a",
+            relativePath = "dir/555/1234567/call.m4a",
+        )
+        assertFalse(matchesRecordingSearch(slashedDirectory, "5551234567"))
+
+        val backslashedDirectory = fields(
+            name = "call.m4a",
+            relativePath = "dir\\555\\1234567\\call.m4a",
+        )
+        assertFalse(matchesRecordingSearch(backslashedDirectory, "5551234567"))
     }
 
     @Test

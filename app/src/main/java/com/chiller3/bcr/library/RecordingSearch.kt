@@ -201,10 +201,12 @@ private fun addNationalPhoneVariant(raw: String, output: MutableSet<PhoneDigits>
 
 private fun matchesQuery(parsed: ParsedQuery, fields: PreparedFields): Boolean {
     if (parsed.tokens.isEmpty()) return true
-    if (parsed.tokens.all { tokenMatches(it, fields) }) return true
 
-    val combined = parsed.combinedPhoneDigits ?: return false
-    return fields.phoneDigits.any { phoneDigitsMatch(combined, it) }
+    val combined = parsed.combinedPhoneDigits
+    if (combined != null) {
+        return fields.phoneDigits.any { phoneDigitsMatch(combined, it) }
+    }
+    return parsed.tokens.all { tokenMatches(it, fields) }
 }
 
 private fun tokenMatches(token: SearchToken, fields: PreparedFields): Boolean {
