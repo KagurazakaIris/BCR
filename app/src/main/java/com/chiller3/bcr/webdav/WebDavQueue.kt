@@ -577,10 +577,12 @@ internal class WebDavQueue(context: Context) {
     }
 
     data class DrainResult(val retry: Boolean, val archived: Boolean, val blocked: Boolean)
+    data class UploadProgress(val fileIndex: Int, val fileCount: Int, val percent: Int?)
 
     fun drain(
         connect: (URL) -> HttpURLConnection,
         checkActive: () -> Unit,
+        onProgress: (UploadProgress) -> Unit,
     ): DrainResult {
         val settings = try {
             readSettings()?.takeIf { it.enabled }
@@ -658,7 +660,9 @@ internal class WebDavQueue(context: Context) {
                         }
                         val local = payload(entry, file)
                         if (!local.isFile) throw FileNotFoundException()
-                        client.archive(local, file.name, file.mimeType)
+                        client.archive(local, file.name, file.mimeType) { percent ->
+                            onProgress(UploadProgress(fileIndex, manifest.files.size, percent))
+                        }
                     }
                 } else if (taskId != null) {
                     val now = System.currentTimeMillis()

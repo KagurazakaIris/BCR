@@ -18,10 +18,13 @@ import java.net.HttpURLConnection
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class WebDavJobService : JobService() {
     private class Run {
         val stopped = AtomicBoolean()
+        val progress = AtomicReference<WebDavQueue.UploadProgress>()
+        var shownProgress: WebDavQueue.UploadProgress? = null
         lateinit var future: Future<*>
     }
 
@@ -33,40 +36,62 @@ class WebDavJobService : JobService() {
         val run = Run()
         runs[params.jobId] = run
         run.future = executor.submit {
-            var retry = false
+            var result: WebDavQueue.DrainResult? = null
             try {
-                val result = WebDavQueue(this).drain(
+                result = WebDavQueue(this).drain(
                     connect = { network.openConnection(it) as HttpURLConnection },
                     checkActive = {
                         if (run.stopped.get()) throw InterruptedIOException()
                     },
+                    onProgress = { progress ->
+                        if (run.progress.getAndSet(progress) == null) {
+                            main.post { refreshProgress(params.jobId, run) }
+                        }
+                    },
                 )
-                if (!run.stopped.get()) {
-                    retry = result.retry
-                    val notifications = Notifications(this)
-                    if (result.archived) {
-                        notifications.notifyWebDav(R.string.webdav_notification_success)
-                    }
-                    if (result.blocked) {
-                        notifications.notifyWebDav(R.string.webdav_notification_failure, failed = true)
-                    }
-                }
             } catch (_: Exception) {
                 if (!run.stopped.get()) {
                     Log.w(TAG, "Could not process WebDAV queue")
-                    Notifications(this).notifyWebDav(R.string.webdav_notification_failure, failed = true)
-                    retry = true
                 }
             } finally {
-                main.post {
-                    if (runs[params.jobId] === run) {
-                        runs.remove(params.jobId)
-                        jobFinished(params, retry)
-                    }
-                }
+                main.post { finishRun(params, run, result) }
             }
         }
         return true
+    }
+
+    private fun finishRun(params: JobParameters, run: Run, result: WebDavQueue.DrainResult?) {
+        if (runs[params.jobId] !== run) return
+        runs.remove(params.jobId)
+        val notifications = Notifications(this)
+        val title = when {
+            result?.retry == true -> R.string.webdav_notification_retry
+            result?.archived == true -> R.string.webdav_notification_success
+            else -> null
+        }
+        try {
+            if (run.shownProgress != null || title != null) {
+                notifications.finishWebDavUpload(title)
+            }
+            if (result == null || result.blocked) {
+                notifications.notifyWebDav(R.string.webdav_notification_failure, failed = true)
+            }
+        } finally {
+            jobFinished(params, result?.retry ?: true)
+        }
+    }
+
+    private fun refreshProgress(jobId: Int, run: Run) {
+        if (runs[jobId] !== run) return
+        val progress = run.progress.get() ?: return
+        if (progress != run.shownProgress) {
+            Notifications(this).notifyWebDavUploadProgress(
+                progress.fileIndex, progress.fileCount, progress.percent,
+            )
+            run.shownProgress = progress
+        }
+        // Keep only the latest update between refreshes so chunks cannot flood System UI.
+        main.postDelayed({ refreshProgress(jobId, run) }, 500)
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
@@ -81,8 +106,12 @@ class WebDavJobService : JobService() {
     }
 
     private fun stop(run: Run?) {
-        run?.stopped?.set(true)
-        run?.future?.cancel(true)
+        if (run == null) return
+        run.stopped.set(true)
+        run.future.cancel(true)
+        if (run.shownProgress != null) {
+            Notifications(this).finishWebDavUpload(R.string.webdav_notification_pending)
+        }
     }
 
     companion object {

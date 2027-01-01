@@ -19,6 +19,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import androidx.annotation.MainThread
 import androidx.annotation.StringRes
 import androidx.core.net.toFile
 import com.chiller3.bcr.extension.formattedString
@@ -37,6 +38,7 @@ class Notifications(
         const val CHANNEL_ID_SUCCESS = "success"
         const val CHANNEL_ID_SILENCE = "silence"
 
+        private var webDavUploadActive = false
         private val LEGACY_CHANNEL_IDS = arrayOf<String>()
 
         /** For access to system/internal resource values. */
@@ -352,19 +354,55 @@ class Notifications(
         vibrateIfEnabled(CHANNEL_ID_SUCCESS)
     }
 
+    @MainThread
+    fun notifyWebDavQueued() {
+        if (!webDavUploadActive) notifyWebDav(R.string.webdav_notification_pending)
+    }
+
+    @MainThread
+    fun notifyWebDavUploadProgress(fileIndex: Int, fileCount: Int, percent: Int?) {
+        webDavUploadActive = true
+        val title = if (percent == null) R.string.webdav_notification_checking
+            else R.string.webdav_notification_uploading
+        val text = if (percent == null) {
+            context.getString(R.string.webdav_notification_file, fileIndex, fileCount)
+        } else {
+            context.getString(R.string.webdav_notification_progress, percent, fileIndex, fileCount)
+        }
+        val notification = webDavNotification(title, CHANNEL_ID_SUCCESS)
+            .setContentText(text)
+            .setProgress(100, percent ?: 0, percent == null)
+            .setAutoCancel(false)
+            .setOngoing(true)
+            .build()
+        notificationManager.notify("webdav:$CHANNEL_ID_SUCCESS", 0, notification)
+    }
+
+    @MainThread
+    fun finishWebDavUpload(@StringRes title: Int?) {
+        webDavUploadActive = false
+        if (title == null) {
+            notificationManager.cancel("webdav:$CHANNEL_ID_SUCCESS", 0)
+        } else {
+            notifyWebDav(title)
+        }
+    }
+
     fun notifyWebDav(@StringRes title: Int, failed: Boolean = false) {
+        val channel = if (failed) CHANNEL_ID_FAILURE else CHANNEL_ID_SUCCESS
+        notificationManager.notify("webdav:$channel", 0, webDavNotification(title, channel).build())
+    }
+
+    private fun webDavNotification(@StringRes title: Int, channel: String): Notification.Builder {
         val pendingIntent = PendingIntent.getActivity(context, 0,
             Intent(context, OutputDirectoryActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val channel = if (failed) CHANNEL_ID_FAILURE else CHANNEL_ID_SUCCESS
-        val notification = Notification.Builder(context, channel)
+        return Notification.Builder(context, channel)
             .setContentTitle(context.getString(title))
             .setSmallIcon(R.drawable.ic_launcher_quick_settings)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
-            .build()
-        notificationManager.notify("webdav:$channel", 0, notification)
     }
 
     /**

@@ -366,6 +366,11 @@
     <string name="webdav_save_failed">Failed to save WebDAV settings</string>
 
     <string name="webdav_notification_pending">Recording queued for WebDAV</string>
+    <string name="webdav_notification_uploading">Uploading to WebDAV</string>
+    <string name="webdav_notification_checking">Checking WebDAV file</string>
+    <string name="webdav_notification_file">File %1$d of %2$d</string>
+    <string name="webdav_notification_progress">%1$d%% · File %2$d of %3$d</string>
+    <string name="webdav_notification_retry">Waiting to retry WebDAV upload</string>
     <string name="webdav_notification_success">Recording archived to WebDAV</string>
     <string name="webdav_notification_failure">WebDAV archive blocked</string>
     <string name="webdav_notification_queue_error">Could not queue recording for WebDAV</string>

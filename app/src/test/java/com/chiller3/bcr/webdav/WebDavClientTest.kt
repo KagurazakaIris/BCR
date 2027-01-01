@@ -264,8 +264,12 @@ class WebDavClientTest {
                 else -> Response(405)
             }
         }.use { fixture ->
-            newClient(fixture).archive(file, "call recording 1.m4a", "audio/mp4")
+            val progress = mutableListOf<Int?>()
+            newClient(fixture).archive(file, "call recording 1.m4a", "audio/mp4") {
+                progress.add(it)
+            }
 
+            assertEquals(listOf(null, 0, 43, 87, 100, null), progress)
             assertArrayEquals(payload, stored.get())
             val requests = fixture.requests
             assertEquals(listOf("GET", "PUT", "GET"), requests.map { it.method })
@@ -304,8 +308,12 @@ class WebDavClientTest {
                 Response(500)
             }
         }.use { fixture ->
-            newClient(fixture).archive(file, "existing.bin", "application/octet-stream")
+            val progress = mutableListOf<Int?>()
+            newClient(fixture).archive(file, "existing.bin", "application/octet-stream") {
+                progress.add(it)
+            }
 
+            assertEquals(listOf<Int?>(null), progress)
             val requests = fixture.requests
             assertEquals(listOf("GET"), requests.map { it.method })
             assertEquals("/dav/existing.bin", requests[0].rawPath)

@@ -490,7 +490,7 @@ class RecorderInCallService : InCallService(), RecorderThread.OnRecordingComplet
                 }
                 RecorderThread.Status.QueuedForWebDav -> {
                     if (getSystemService(UserManager::class.java).isUserUnlocked) {
-                        notifications.notifyWebDav(R.string.webdav_notification_pending)
+                        notifications.notifyWebDavQueued()
                         WebDavQueue(this).schedule()
                     }
                 }

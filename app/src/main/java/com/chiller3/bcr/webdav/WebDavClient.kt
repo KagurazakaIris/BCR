@@ -29,25 +29,41 @@ internal class WebDavClient(
     /**
      * Verify an existing upload before trying to create it. This is also the recovery path when
      * a previous PUT succeeded but its response was lost. An existing mismatch is never replaced.
+     * Progress is the percentage of file bytes written to the request, or null when checking it.
      */
-    fun archive(file: File, remoteName: String, mimeType: String) {
+    fun archive(
+        file: File,
+        remoteName: String,
+        mimeType: String,
+        onProgress: (Int?) -> Unit = {},
+    ) {
         require(remoteName.isNotEmpty() && '/' !in remoteName && remoteName !in listOf(".", ".."))
         val target = target(remoteName)
         val size = file.length()
+        onProgress(null)
         val hash = file.inputStream().use { digest(it, size) }
             ?: throw IOException("Local file size changed")
         if (verify(target, size, hash)) {
             return
         }
 
+        onProgress(0)
         val status = put(target, size, mimeType) { output ->
             file.inputStream().use { input ->
                 val buffer = ByteArray(BUFFER_SIZE)
+                var sent = 0L
+                var lastPercent = 0
                 while (true) {
                     checkActive()
                     val count = input.read(buffer)
                     if (count == -1) break
                     output.write(buffer, 0, count)
+                    sent += count
+                    val percent = (100.0 * sent / size).toInt().coerceAtMost(100)
+                    if (percent != lastPercent) {
+                        onProgress(percent)
+                        lastPercent = percent
+                    }
                 }
             }
         }
@@ -55,6 +71,7 @@ internal class WebDavClient(
             throw HttpFailure(status)
         }
 
+        onProgress(null)
         if (!verify(target, size, hash)) {
             throw IOException("Uploaded file is not readable yet")
         }
