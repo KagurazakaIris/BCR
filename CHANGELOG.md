@@ -4,6 +4,13 @@
     Do not regenerate them against the fork or rewrite their attribution.
 -->
 
+### Version 4.3 — BCR (Iris) — 2027-01-01
+
+* Separate local storage and WebDAV upload settings. Local recording retention controls on-device cleanup; the WebDAV server controls the retention of uploaded files.
+* Give automatic WebDAV upload its own switch and let users configure the upload directory while automatic upload is off. Resetting local storage settings preserves the WebDAV configuration.
+* Add **Test upload** for unsaved WebDAV settings. It uploads a temporary file, verifies it by reading it back, and attempts to remove it without touching recordings or the queue.
+* Clarify upload errors and recordings waiting for their previous destination. Show **Retry uploads** only when it is available, and display test results without resizing the dialog.
+
 ### Version 4.2 — BCR (Iris) — 2027-01-01
 
 * Add an in-app recording library with playback, call details, file management, and transcript and phone-number search.

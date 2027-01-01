@@ -38,10 +38,10 @@ BCR does not play a recording announcement into the call. See [recording announc
 Download `SHA256SUMS` and the release files from the same release, then run `sha256sum -c SHA256SUMS`. Checksums verify file integrity. To verify provenance, use [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) for each downloaded payload. Substitute the actual filename and tag:
 
 ```bash
-gh attestation verify ./BCR-4.2-release.zip \
+gh attestation verify ./BCR-4.3-release.zip \
     --repo KagurazakaIris/BCR \
     --signer-workflow KagurazakaIris/BCR/.github/workflows/release.yml \
-    --source-ref refs/tags/v4.2
+    --source-ref refs/tags/v4.3
 ```
 
 To verify the APK certificate, extract the module ZIP and run:
@@ -64,8 +64,8 @@ rustup default stable
 For development, clone `https://github.com/KagurazakaIris/BCR.git`. To build a specific release, clone its tag from GitHub or from the verified source bundle attached to that release:
 
 ```bash
-git clone --branch v4.2 https://github.com/KagurazakaIris/BCR.git BCR
-# Or: git clone --branch v4.2 ./BCR-4.2-source.bundle BCR
+git clone --branch v4.3 https://github.com/KagurazakaIris/BCR.git BCR
+# Or: git clone --branch v4.3 ./BCR-4.3-source.bundle BCR
 cd BCR
 ./gradlew assembleDebug zipDebug
 ```
