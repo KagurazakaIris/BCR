@@ -1,0 +1,39 @@
+name: Deliver signed phone test
+
+on:
+  push:
+    branches:
+      - ci/signed-phone-test-20270101
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  deliver:
+    if: github.repository == 'KagurazakaIris/BCR'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          name: bcr-signed-phone-test
+          run-id: 53073533819
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/signed-phone-test
+
+      - name: Deliver encrypted APK to temporary Git branch
+        run: |
+          set -euo pipefail
+          openssl cms -encrypt -binary -stream -outform DER -aes-256-gcm \
+            -in "${RUNNER_TEMP}/signed-phone-test/app-release.apk" \
+            -out bcr-signed-phone-test.cms .github/keys/phone-test-recipient.pem
+          git switch --orphan phone-test-delivery
+          git add -- bcr-signed-phone-test.cms
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Deliver encrypted BCR phone test'
+          git push origin HEAD:refs/heads/ci/signed-phone-result-20270101
