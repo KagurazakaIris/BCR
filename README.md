@@ -34,7 +34,7 @@ The first published fork release is **v4.1**, with a dedicated APK signing key. 
 * Quick settings toggle
 * No persistent notification unless a recording is in progress
 * In-app recording library with playback, metadata, and transcripts
-* Optional offline call transcription with Qwen3-ASR-0.6B
+* Optional offline call transcription with Qwen3-ASR-0.6B or TinyASR
 * Optional WebDAV archiving
 * Supports both Magisk and KernelSU
 
@@ -400,10 +400,10 @@ sha256sum -c SHA256SUMS
 Checksums alone do not establish who built a file. Verify each downloaded payload with [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify), substituting its actual filename and release tag:
 
 ```bash
-gh attestation verify ./BCR-4.1-release.zip \
+gh attestation verify ./BCR-4.2-release.zip \
     --repo KagurazakaIris/BCR \
     --signer-workflow KagurazakaIris/BCR/.github/workflows/release.yml \
-    --source-ref refs/tags/v4.1
+    --source-ref refs/tags/v4.2
 ```
 
 Repeat for the APK, source bundle, metadata, `LICENSE.txt`, third-party notices and license texts, and public certificate files. Require successful verification for the expected repository, workflow, and tag; missing attestations are not a successful verification.
@@ -424,17 +424,17 @@ The maintainer's public GPG key is [`.github/keys/maintainer.asc`](./.github/key
 
 BCR can be built using Android Studio or the Gradle command line. Use Java 21 and Android SDK 37 (Build Tools 37.0.0), with Git history and tags available.
 
-Obtain the source for v4.1 from its immutable release tag:
+Obtain the source for v4.2 from its immutable release tag:
 
 ```bash
-git clone --branch v4.1 https://github.com/KagurazakaIris/BCR.git BCR
+git clone --branch v4.2 https://github.com/KagurazakaIris/BCR.git BCR
 cd BCR
 ```
 
-Alternatively, download and verify `BCR-4.1-source.bundle` from the same release, then clone it locally without accessing GitHub:
+Alternatively, download and verify `BCR-4.2-source.bundle` from the same release, then clone it locally without accessing GitHub:
 
 ```bash
-git clone --branch v4.1 ./BCR-4.1-source.bundle BCR
+git clone --branch v4.2 ./BCR-4.2-source.bundle BCR
 cd BCR
 ```
 

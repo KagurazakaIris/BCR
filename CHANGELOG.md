@@ -4,12 +4,15 @@
     Do not regenerate them against the fork or rewrite their attribution.
 -->
 
-### Unreleased
+### Version 4.2 — BCR (Iris) — 2027-01-01
 
+* Add an in-app recording library with playback, call details, file management, and transcript and phone-number search.
+* Add optional offline Qwen3-ASR transcription for new recordings and for individual or batch jobs from the library. Track queued jobs and measured progress in the app.
 * Add TinyASR as a faster, smaller offline transcription model with per-language pack downloads.
 * Add transcription model and language selection; Qwen3-ASR supports forced language selection.
 * Run up to three TinyASR batch transcription jobs in parallel.
 * Ask before overwriting existing transcripts in manual transcription, with skip-existing and overwrite-all choices.
+* Add optional WebDAV archiving over HTTPS. When transcription is enabled, finish it on the device before uploading, and keep local copies until the server files have been verified.
 
 ### Version 4.1 — BCR (Iris) — 2026-12-24
 
