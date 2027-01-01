@@ -35,7 +35,8 @@
     <string name="recordings_delete">删除</string>
     <string name="recordings_delete_failed">无法删除录音</string>
     <string name="recordings_delete_title">删除录音？</string>
-    <string name="recordings_delete_message">删除“%1$s”及其对应的元数据和转录文本？</string>
+    <string name="recordings_delete_message">删除“%1$s”？</string>
+    <string name="recordings_include_companions">同时处理以下同名文件</string>
     <string name="recordings_delete_confirm">删除</string>
     <string name="recordings_cancel">取消</string>
     <string name="recordings_save">保存</string>

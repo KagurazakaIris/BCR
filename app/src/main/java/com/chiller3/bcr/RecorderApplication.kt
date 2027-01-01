@@ -44,11 +44,15 @@ class RecorderApplication : Application() {
 
         Notifications(this).updateChannels()
 
-        val prefs = Preferences(this)
-        prefs.migrateTemplate()
-        prefs.migrateAudioSource()
-        prefs.migrateRecordRules()
-        WebDavQueue(this).recoverAfterStartup()
+        if (getProcessName() == applicationInfo.processName) {
+            val prefs = Preferences(this)
+            prefs.migrateTemplate()
+            prefs.migrateAudioSource()
+            prefs.migrateRecordRules()
+            // Only this process produces drafts. A worker process cannot distinguish
+            // the recorder's live drafts from drafts left behind by a previous process.
+            WebDavQueue(this).recoverAfterStartup()
+        }
     }
 
     companion object {

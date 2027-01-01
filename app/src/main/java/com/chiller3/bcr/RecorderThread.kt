@@ -342,8 +342,9 @@ class RecorderThread(
                         if (status != Status.QueuedForWebDav) {
                             try {
                                 outputDocFile = dirUtils.moveToOutputDir(
-                                    outputDocFile!!, finalPath.value, format.mimeTypeContainer)
-                                    .also(::trackOutput)
+                                    outputDocFile!!, finalPath.value, format.mimeTypeContainer,
+                                    onTargetCreated = ::trackOutput,
+                                )
                                 outputDocPath = finalPath
                             } catch (e: Exception) {
                                 moveError = if (prefs.hasOutputDirPermissions()) {

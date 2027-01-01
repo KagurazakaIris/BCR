@@ -90,7 +90,7 @@ As the name alludes, BCR intends to be a basic as possible. The project will hav
 
 ## Recording library
 
-Open **Recordings** from the main screen to play local recordings, view available call metadata and transcripts, or rename and delete the recording with its associated files. The library reads the selected output directory and BCR's fallback directory. Recordings already archived to WebDAV are stored on the server.
+Open **Recordings** from the main screen to play local recordings, view available call metadata and transcripts, or rename and delete files. When renaming or deleting audio, you can explicitly include the matching metadata and transcript. The library reads the selected output directory and BCR's fallback directory. Recordings already archived to WebDAV are stored on the server.
 
 ## Recording announcement
 

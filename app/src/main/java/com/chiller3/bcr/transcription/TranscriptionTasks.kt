@@ -16,7 +16,6 @@ import com.chiller3.bcr.Preferences
 import com.chiller3.bcr.webdav.WebDavQueue
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -34,11 +33,30 @@ internal fun transcriptionCheckpointDir(context: Context): File =
 internal fun transcriptionCheckpoint(context: Context, jobId: Int): AtomicFile =
     AtomicFile(File(transcriptionCheckpointDir(context), "$jobId.json"))
 
+internal data class LocalCheckpoint(val chunks: Int, val text: String)
+
+@Serializable
+private data class LocalCheckpointJson(val chunks: Int? = null, val text: String? = null)
+
+private val checkpointJson = Json { ignoreUnknownKeys = true }
+
+internal fun parseLocalCheckpoint(text: String): LocalCheckpoint? = try {
+    val json = checkpointJson.decodeFromString<LocalCheckpointJson>(text)
+    val chunks = json.chunks
+    val transcript = json.text
+    if (chunks == null || chunks < 0 || transcript == null) {
+        null
+    } else {
+        LocalCheckpoint(chunks, transcript)
+    }
+} catch (_: Exception) {
+    null
+}
+
 internal fun readLocalCheckpointChunks(context: Context, jobId: Int): Int? {
     val file = File(transcriptionCheckpointDir(context), "$jobId.json")
     return try {
-        val json = JSONObject(file.readText(Charsets.UTF_8))
-        json.optInt("chunks", 0).takeIf { it > 0 }
+        parseLocalCheckpoint(file.readText(Charsets.UTF_8))?.chunks?.takeIf { it > 0 }
     } catch (_: Exception) {
         null
     }
@@ -99,6 +117,47 @@ internal data class TranscriptionTask(
 
 internal val TranscriptionTask.isActive: Boolean
     get() = status == TaskStatus.QUEUED || status == TaskStatus.RUNNING
+
+internal fun retryLocalTask(
+    current: TranscriptionTask,
+    savedChunks: Int?,
+    now: Long,
+): TranscriptionTask? = when (current.status) {
+    TaskStatus.FAILED -> {
+        val done = maxOf(current.chunksDone ?: 0, savedChunks ?: 0)
+        current.copy(
+            status = TaskStatus.QUEUED,
+            stage = TaskStage.QUEUED,
+            errorCode = null,
+            startedAt = null,
+            finishedAt = null,
+            chunksDone = done.takeIf { it > 0 } ?: current.chunksDone,
+            chunksTotal = current.chunksTotal,
+            chunkIndex = null,
+            decodedSamples = null,
+            totalSamples = current.totalSamples,
+            fileIndex = null,
+            fileCount = null,
+            updatedAt = now,
+        )
+    }
+    TaskStatus.CANCELLED -> current.copy(
+        status = TaskStatus.QUEUED,
+        stage = TaskStage.QUEUED,
+        errorCode = null,
+        startedAt = null,
+        finishedAt = null,
+        chunksDone = null,
+        chunksTotal = null,
+        chunkIndex = null,
+        decodedSamples = null,
+        totalSamples = null,
+        fileIndex = null,
+        fileCount = null,
+        updatedAt = now,
+    )
+    else -> null
+}
 
 internal data class TaskItem(
     val task: TranscriptionTask,
