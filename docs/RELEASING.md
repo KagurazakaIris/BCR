@@ -19,6 +19,20 @@ Configure these Actions secrets through GitHub's secure settings, never in track
 
 `RELEASE_KEY_ALIAS=bcr-release` is a nonsecret workflow environment literal, not a secret. The workflow decodes the keystore into temporary runner storage and supplies its path as `RELEASE_KEYSTORE`; never persist the private keystore as an artifact or cache.
 
+To build a release ZIP locally with your own PKCS12 signing key, run the following in a Bash shell. The passphrase prompts do not echo input.
+
+```bash
+export RELEASE_KEYSTORE=/path/to/release-keystore.p12
+export RELEASE_KEY_ALIAS=bcr-release
+read -r -s -p 'Keystore passphrase: ' RELEASE_KEYSTORE_PASSPHRASE
+printf '\n'
+read -r -s -p 'Key passphrase: ' RELEASE_KEY_PASSPHRASE
+printf '\n'
+export RELEASE_KEYSTORE_PASSPHRASE RELEASE_KEY_PASSPHRASE
+./gradlew zipRelease
+unset RELEASE_KEYSTORE_PASSPHRASE RELEASE_KEY_PASSPHRASE
+```
+
 ## Prepare and tag
 
 1. Review the intended commit on `master`, release workflow, dependency changes, changelog, public certificates, and migration notes. Preserve Andrew Gunnerson/chenxiaolong attribution, GPL-3.0-only, historical changelog links, and applicable third-party notices. Do not add license restrictions or imply upstream endorsement.

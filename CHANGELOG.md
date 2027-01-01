@@ -442,7 +442,7 @@ Behind the scenes changes:
 ### Version 1.54
 
 * Add support for call redirection apps that use regular phone calls behind the scenes, like Google Voice ([Issue #433], [PR #444 @chenxiaolong])
-  * Please see [the documentation for this feature](./README.md#call-redirection) because there are many limitations.
+  * Please see [the documentation for this feature](./docs/USER-GUIDE.md#call-redirection) because there are many limitations.
 
 ### Version 1.53
 
@@ -511,7 +511,7 @@ Non-user-facing changes:
 ### Version 1.46
 
 * Add support for subdirectories in the filename template (`/` character) ([Issue #357], [PR #361 @chenxiaolong])
-  * See [the documentation](./README.md#subdirectories) for details.
+  * See [the documentation](./docs/USER-GUIDE.md#subdirectories) for details.
 
 ### Version 1.45
 
@@ -569,7 +569,7 @@ Non-user-facing changes:
 * Update Turkish translations ([PR #286 @symbuzzer])
 * Fix M4A/AAC output files sometimes getting an incorrect `.mp3` file extension due to an Android bug ([Issue #292], [PR #293 @chenxiaolong])
 * Introduce new output filename templating engine ([Issue #288], [PR #296 @chenxiaolong], [PR #300 @chenxiaolong])
-  * See [the documentation](./README.md#filename-template) for details.
+  * See [the documentation](./docs/USER-GUIDE.md#filename-template) for details.
   * This completely replaces the old hidden `bcr.properties` templates. For folks who previously used the old templates, the configuration will be automatically migrated to the new template system.
 * Add support for querying the name from the call log ([Issue #291], [PR #298 @chenxiaolong])
   * This requires the optional `READ_CALL_LOGS` permission to be granted.
