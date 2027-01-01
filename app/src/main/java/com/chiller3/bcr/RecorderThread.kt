@@ -631,7 +631,7 @@ class RecorderThread(
         val potentiallyEmptyDirs = mutableListOf<Pair<DocumentFile, List<String>>>()
 
         for ((item, itemPath) in directory.listFilesWithPathsRecursively()) {
-            if (itemPath.firstOrNull() == TranscriptionModel.DIRECTORY_NAME) continue
+            if (itemPath.firstOrNull() in TranscriptionModel.EXTERNAL_DIRECTORY_NAMES) continue
             if (item.isDirectory) {
                 potentiallyEmptyDirs.add(Pair(item, itemPath))
                 continue

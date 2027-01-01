@@ -51,20 +51,35 @@
     <string name="pref_header_transcription">转录</string>
     <string name="pref_transcription_name">离线转录</string>
     <string name="pref_transcription_unsupported">此设备不支持该功能。</string>
+    <string name="pref_transcription_model_name">转录模型</string>
+    <string name="pref_transcription_language_name">语言</string>
+    <string name="transcription_model_name_qwen">Qwen3-ASR-0.6B</string>
+    <string name="transcription_model_name_tinyasr">TinyASR</string>
+    <string name="pref_transcription_model_qwen_desc">准确率更高</string>
+    <string name="pref_transcription_model_tinyasr_desc">更快、更小</string>
+    <string name="transcription_language_auto">自动识别</string>
+    <string name="transcription_language_selected">已选择</string>
+    <string name="transcription_language_downloaded">已下载</string>
     <string name="pref_transcription_desc_ready">Qwen3-ASR-0.6B 已就绪，可在设备端转录。</string>
+    <string name="pref_transcription_desc_ready_tinyasr">TinyASR（%1$s）已就绪，可在设备端转录。</string>
     <string name="pref_transcription_desc_download">下载 Qwen3-ASR-0.6B（%1$s）以在设备端转录录音。</string>
+    <string name="pref_transcription_desc_download_tinyasr">下载 TinyASR %1$s（%2$s）以在设备端转录录音。</string>
     <string name="pref_transcription_downloading">正在下载 Qwen3-ASR-0.6B…</string>
     <string name="pref_transcription_downloading_progress">正在下载 Qwen3-ASR-0.6B… %1$d%%</string>
+    <string name="pref_transcription_downloading_tinyasr">正在下载 TinyASR %1$s…</string>
+    <string name="pref_transcription_downloading_progress_tinyasr">正在下载 TinyASR %1$s… %2$d%%</string>
     <string name="pref_transcription_failed">模型下载失败。</string>
     <string name="pref_transcription_retry_name">重试下载</string>
-    <string name="pref_transcription_retry_desc">重新下载 Qwen3-ASR-0.6B。</string>
+    <string name="pref_transcription_retry_desc">重新下载转录模型。</string>
 
     <!-- Transcription consent dialog -->
     <string name="transcription_consent_title">下载离线转录模型？</string>
     <string name="transcription_consent_message">通过不计流量的网络从 Hugging Face 下载 Qwen3-ASR-0.6B（%1$s）。下载后，新的通话录音会在本机转写。</string>
+    <string name="transcription_consent_message_tinyasr">通过不计流量的网络从 Hugging Face 下载 TinyASR %1$s 语言包（%2$s）。下载后，新的通话录音会在本机转写。</string>
     <string name="transcription_consent_confirm">下载</string>
     <string name="transcription_model_page">Hugging Face 官方模型</string>
     <string name="transcription_model_download_title">Qwen3-ASR-0.6B 模型</string>
+    <string name="transcription_tinyasr_download_title">TinyASR %1$s</string>
     <string name="transcription_saved">通话文稿已保存</string>
     <string name="transcription_failed">无法转写通话录音</string>
 

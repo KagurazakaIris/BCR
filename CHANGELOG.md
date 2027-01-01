@@ -6,6 +6,11 @@
 
 ### Unreleased
 
+* Add TinyASR as a faster, smaller offline transcription model with per-language pack downloads.
+* Add transcription model and language selection; Qwen3-ASR supports forced language selection.
+* Run up to three TinyASR batch transcription jobs in parallel.
+* Ask before overwriting existing transcripts in manual transcription, with skip-existing and overwrite-all choices.
+
 ### Version 4.1 — BCR (Iris) — 2026-12-24
 
 * Use the preinstalled Android 37 SDK on the hosted release runner. The unreleased v4.0 tag remains immutable after its workflow setup failed before building; v4.1 is the first published fork release.

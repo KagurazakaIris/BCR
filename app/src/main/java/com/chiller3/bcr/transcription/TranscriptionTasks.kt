@@ -24,6 +24,7 @@ import java.io.RandomAccessFile
 internal const val TRANSCRIPTION_URI_EXTRA = "uri"
 internal const val TRANSCRIPTION_PATH_EXTRA = "path"
 internal const val TRANSCRIPTION_MANUAL_EXTRA = "manual"
+internal const val TRANSCRIPTION_OVERWRITE_EXTRA = "overwrite"
 
 /** Keep a bounded number of local jobs registered with JobScheduler; the rest wait durably. */
 internal const val MAX_PENDING_LOCAL_JOBS = 24
@@ -37,10 +38,24 @@ internal fun transcriptionCheckpointDir(context: Context): File =
 internal fun transcriptionCheckpoint(context: Context, jobId: Int): AtomicFile =
     AtomicFile(File(transcriptionCheckpointDir(context), "$jobId.json"))
 
-internal data class LocalCheckpoint(val chunks: Int, val text: String)
+internal data class LocalCheckpoint(
+    val chunks: Int,
+    val text: String,
+    val modelKey: String? = null,
+    val sourceUri: String? = null,
+    val sourceSize: Long? = null,
+    val sourceModified: Long? = null,
+)
 
 @Serializable
-private data class LocalCheckpointJson(val chunks: Int? = null, val text: String? = null)
+private data class LocalCheckpointJson(
+    val chunks: Int? = null,
+    val text: String? = null,
+    val modelKey: String? = null,
+    val sourceUri: String? = null,
+    val sourceSize: Long? = null,
+    val sourceModified: Long? = null,
+)
 
 private val checkpointJson = Json { ignoreUnknownKeys = true }
 
@@ -51,7 +66,14 @@ internal fun parseLocalCheckpoint(text: String): LocalCheckpoint? = try {
     if (chunks == null || chunks < 0 || transcript == null) {
         null
     } else {
-        LocalCheckpoint(chunks, transcript)
+        LocalCheckpoint(
+            chunks = chunks,
+            text = transcript,
+            modelKey = json.modelKey,
+            sourceUri = json.sourceUri,
+            sourceSize = json.sourceSize,
+            sourceModified = json.sourceModified,
+        )
     }
 } catch (_: Exception) {
     null
@@ -118,6 +140,7 @@ internal data class TranscriptionTask(
     val sourcePath: String? = null,
     val jobId: Int? = null,
     val manual: Boolean = false,
+    val overwrite: Boolean = false,
 )
 
 internal val TranscriptionTask.isActive: Boolean
@@ -422,6 +445,7 @@ internal object TranscriptionTasks {
         defaultSourceUri: String? = null,
         defaultSourcePath: String? = null,
         defaultManual: Boolean = false,
+        defaultOverwrite: Boolean = false,
         skipIfCancelled: Boolean = false,
         transform: (TranscriptionTask) -> TranscriptionTask,
     ): TranscriptionTask? {
@@ -445,6 +469,7 @@ internal object TranscriptionTasks {
                     sourcePath = defaultSourcePath,
                     jobId = defaultJobId,
                     manual = defaultManual,
+                    overwrite = defaultOverwrite,
                 )
             },
             transform = { current ->
@@ -484,6 +509,7 @@ internal object TranscriptionTasks {
         val uri: String,
         val path: String?,
         val manual: Boolean,
+        val overwrite: Boolean,
     )
 
     private fun reconcile(context: Context): List<TaskItem> {
@@ -500,7 +526,8 @@ internal object TranscriptionTasks {
                 val uri = job.extras.getString(TRANSCRIPTION_URI_EXTRA) ?: return@mapNotNull null
                 val path = job.extras.getString(TRANSCRIPTION_PATH_EXTRA)
                 val manual = job.extras.getBoolean(TRANSCRIPTION_MANUAL_EXTRA, false)
-                job.id to PendingLocalSource(uri, path, manual)
+                val overwrite = job.extras.getBoolean(TRANSCRIPTION_OVERWRITE_EXTRA, false)
+                job.id to PendingLocalSource(uri, path, manual, overwrite)
             }.toMap()
         } catch (_: Exception) {
             emptyMap()
@@ -528,6 +555,7 @@ internal object TranscriptionTasks {
                         sourcePath = source.path,
                         jobId = jobId,
                         manual = source.manual,
+                        overwrite = source.overwrite,
                     )
                 }
                 if (created != null) tasks[id] = created
@@ -539,6 +567,7 @@ internal object TranscriptionTasks {
                 }
                 if (updated.jobId == null) updated = updated.copy(jobId = jobId)
                 if (!updated.manual && source.manual) updated = updated.copy(manual = true)
+                if (!updated.overwrite && source.overwrite) updated = updated.copy(overwrite = true)
                 if (updated.chunksDone == null && updated.status == TaskStatus.QUEUED) {
                     updated = updated.copy(chunksDone = readLocalCheckpointChunks(app, jobId))
                 }

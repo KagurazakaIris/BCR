@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.chiller3.bcr.output.OutputFile
 import com.chiller3.bcr.transcription.ManualTranscriptionResult
 import com.chiller3.bcr.transcription.TranscriptionJobService
+import com.chiller3.bcr.transcription.TranscriptionOutput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +46,12 @@ internal data class RecordingsListState(
     val isRefreshing: Boolean = false,
     val hasLoaded: Boolean = false,
     val loadFailed: Boolean = false,
+)
+
+internal data class PendingTranscription(
+    val recordings: List<LibraryRecording>,
+    val fromSelection: Boolean,
+    val existingCount: Int,
 )
 
 internal data class RecordingsAlert(
@@ -88,6 +95,9 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
 
     private val _isTranscribing = MutableStateFlow(false)
     val isTranscribing: StateFlow<Boolean> = _isTranscribing.asStateFlow()
+
+    private val _pendingTranscription = MutableStateFlow<PendingTranscription?>(null)
+    val pendingTranscription: StateFlow<PendingTranscription?> = _pendingTranscription.asStateFlow()
 
     private val player = RecordingsPlayer(application) {
         emitAlert(RecordingsAlert.Kind.PLAYBACK_FAILED)
@@ -334,7 +344,7 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
     }
 
     fun transcribeRecording(recording: LibraryRecording) {
-        transcribe(listOf(recording), fromSelection = false)
+        requestTranscribe(listOf(recording), fromSelection = false)
     }
 
     fun transcribeSelected() {
@@ -345,10 +355,60 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
         val recordings = state.visibleRecordings
             .filter { it.uri.toString() in selected }
         if (recordings.isEmpty()) return
-        transcribe(recordings, fromSelection = true)
+        requestTranscribe(recordings, fromSelection = true)
     }
 
-    private fun transcribe(recordings: List<LibraryRecording>, fromSelection: Boolean) {
+    private fun requestTranscribe(recordings: List<LibraryRecording>, fromSelection: Boolean) {
+        if (_isChanging.value || _isTranscribing.value || recordings.isEmpty()) return
+        if (fromSelection && (_listState.value.isSearching || _listState.value.isRefreshing)) {
+            return
+        }
+        _isTranscribing.value = true
+        viewModelScope.launch {
+            val existingCount = try {
+                withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    recordings.count { recording ->
+                        val path = recording.relativePath.takeIf { it.isNotBlank() } ?: recording.name
+                        TranscriptionOutput.forRecording(app, recording.uri, path)
+                            ?.existing() != null
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                recordings.count { it.transcriptUri != null }
+            } finally {
+                _isTranscribing.value = false
+            }
+            if (_isChanging.value || recordings.isEmpty()) return@launch
+            if (existingCount > 0) {
+                _pendingTranscription.value = PendingTranscription(
+                    recordings = recordings,
+                    fromSelection = fromSelection,
+                    existingCount = existingCount,
+                )
+                return@launch
+            }
+            transcribe(recordings, fromSelection, overwriteExisting = false)
+        }
+    }
+
+    fun resolvePendingTranscription(overwriteExisting: Boolean) {
+        val pending = _pendingTranscription.value ?: return
+        _pendingTranscription.value = null
+        transcribe(pending.recordings, pending.fromSelection, overwriteExisting)
+    }
+
+    fun dismissPendingTranscription() {
+        _pendingTranscription.value = null
+    }
+
+    private fun transcribe(
+        recordings: List<LibraryRecording>,
+        fromSelection: Boolean,
+        overwriteExisting: Boolean,
+    ) {
         if (_isChanging.value || _isTranscribing.value || recordings.isEmpty()) return
         if (fromSelection && (_listState.value.isSearching || _listState.value.isRefreshing)) {
             return
@@ -358,7 +418,11 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
             val result = try {
                 val files = recordings.map(::toOutputFile)
                 withContext(Dispatchers.IO) {
-                    TranscriptionJobService.enqueueManual(getApplication<Application>(), files)
+                    TranscriptionJobService.enqueueManual(
+                        getApplication<Application>(),
+                        files,
+                        overwriteExisting,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e

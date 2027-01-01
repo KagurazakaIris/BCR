@@ -35,6 +35,22 @@ Java_com_chiller3_bcr_transcription_QwenAsr_nativeTranscribe(JNIEnv *env, jclass
     return NULL;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_chiller3_bcr_transcription_QwenAsr_nativeSetLanguage(JNIEnv *env, jclass clazz,
+                                                             jlong handle, jstring language) {
+    (void)env;
+    (void)clazz;
+    (void)handle;
+    (void)language;
+    return JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_chiller3_bcr_transcription_QwenAsr_nativeSupportedLanguages(JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    return (*env)->NewStringUTF(env, "");
+}
+
 JNIEXPORT void JNICALL
 Java_com_chiller3_bcr_transcription_QwenAsr_nativeDestroy(JNIEnv *env, jclass clazz,
                                                           jlong handle) {
@@ -189,6 +205,36 @@ Java_com_chiller3_bcr_transcription_QwenAsr_nativeTranscribe(JNIEnv *env, jclass
     }
     free(text);
     return result;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_chiller3_bcr_transcription_QwenAsr_nativeSetLanguage(JNIEnv *env, jclass clazz,
+                                                             jlong handle, jstring language) {
+    (void)clazz;
+    if (handle == 0) {
+        return JNI_FALSE;
+    }
+    const char *lang = NULL;
+    if (language) {
+        lang = (*env)->GetStringUTFChars(env, language, NULL);
+        if (!lang) {
+            return JNI_FALSE;
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    qwen_ctx_t *ctx = (qwen_ctx_t *)(intptr_t)handle;
+    int result = qwen_set_force_language(ctx, lang);
+    pthread_mutex_unlock(&g_lock);
+    if (lang) {
+        (*env)->ReleaseStringUTFChars(env, language, lang);
+    }
+    return result == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_chiller3_bcr_transcription_QwenAsr_nativeSupportedLanguages(JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    return (*env)->NewStringUTF(env, qwen_supported_languages_csv());
 }
 
 JNIEXPORT void JNICALL

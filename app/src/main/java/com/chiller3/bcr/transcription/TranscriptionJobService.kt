@@ -39,6 +39,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -60,13 +61,25 @@ class TranscriptionJobService : JobService() {
         val webDav = isWebDavJob(params.jobId)
         executor.execute {
             var retry = false
+            val model = TranscriptionModel.selected(this)
+            val gate = when {
+                model.engine == TranscriptionEngine.QWEN -> qwenGate
+                webDav -> webDavGate
+                else -> tinyAsrGate
+            }
+            gate.acquireUninterruptibly()
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                 if (!cancelled.get()) {
-                    if (webDav) {
-                        retry = transcribeWebDav(cancelled::get)
+                    val tinyAsrThreads = if (model.engine == TranscriptionEngine.TINYASR) {
+                        TINYASR_THREADS_PER_JOB
                     } else {
-                        transcribe(params, cancelled::get)
+                        0
+                    }
+                    if (webDav) {
+                        retry = transcribeWebDav(cancelled::get, model, tinyAsrThreads)
+                    } else {
+                        transcribe(params, cancelled::get, model, tinyAsrThreads)
                     }
                 }
             } catch (_: InterruptedIOException) {
@@ -99,6 +112,7 @@ class TranscriptionJobService : JobService() {
                     notifyResult(params.jobId, null)
                 }
             } finally {
+                gate.release()
                 if (!webDav &&
                     TranscriptionTasks.get(this, localTaskId(params.jobId))?.status == TaskStatus.CANCELLED
                 ) {
@@ -132,7 +146,12 @@ class TranscriptionJobService : JobService() {
         super.onDestroy()
     }
 
-    private fun transcribe(params: JobParameters, stopped: () -> Boolean) {
+    private fun transcribe(
+        params: JobParameters,
+        stopped: () -> Boolean,
+        model: SelectedTranscriptionModel,
+        tinyAsrThreads: Int,
+    ) {
         val taskId = localTaskId(params.jobId)
         val existingTask = TranscriptionTasks.get(this, taskId)
         if (existingTask?.status == TaskStatus.CANCELLED) return
@@ -146,13 +165,15 @@ class TranscriptionJobService : JobService() {
         val path = extras.getString(TRANSCRIPTION_PATH_EXTRA) ?: existingTask?.sourcePath ?: ""
         val manual = existingTask?.manual == true ||
             extras.getBoolean(TRANSCRIPTION_MANUAL_EXTRA, false)
-        if (!manual && !Preferences(this).transcriptionEnabled) {
+        val overwrite = existingTask?.overwrite == true ||
+            extras.getBoolean(TRANSCRIPTION_OVERWRITE_EXTRA, false)
+        if (!manual && !TranscriptionModel.isTranscriptionEnabled(this)) {
             markCancelledRecord(this, taskId, params.jobId, uriString, path, false)
             transcriptionCheckpoint(this, params.jobId).delete()
             return
         }
         val uri = uriString.toUri()
-        markLocalRunning(taskId, params.jobId, uriString, path, manual)
+        markLocalRunning(taskId, params.jobId, uriString, path, manual, overwrite)
 
         if (!uri.toDocumentFile(this).exists()) {
             markLocalFailed(taskId, "audio_missing")
@@ -161,15 +182,24 @@ class TranscriptionJobService : JobService() {
         }
         val output = TranscriptionOutput.forRecording(this, uri, path)
             ?: throw IllegalStateException("Could not locate the recording's output folder")
-        if (output.existing() != null) {
+        if (output.existing() != null && !overwrite) {
             markLocalCompleted(taskId)
             transcriptionCheckpoint(this, params.jobId).delete()
             return
         }
 
-        val directory = TranscriptionModel.installedDirectory(this)
+        val directory = TranscriptionModel.installedDirectory(this, model)
             ?: throw FileNotFoundException("Offline transcription model is missing")
-        val text = transcribeRecording(uri, directory, transcriptionCheckpoint(this, params.jobId), taskId, stopped)
+        val text = transcribeRecording(
+            uri = uri,
+            directory = directory,
+            model = model,
+            checkpoint = transcriptionCheckpoint(this, params.jobId),
+            taskId = taskId,
+            stopped = stopped,
+            tinyAsrThreads = tinyAsrThreads,
+            overwrite = overwrite,
+        )
         updateTask(taskId) {
             it.copy(
                 status = TaskStatus.RUNNING,
@@ -179,9 +209,9 @@ class TranscriptionJobService : JobService() {
                 updatedAt = System.currentTimeMillis(),
             )
         }
-        val result = output.write(this, text, stopped)
+        val result = output.write(this, text, stopped, overwrite)
         if (stopped()) throw InterruptedIOException()
-        if (result == null && output.existing() == null) {
+        if (result == null && (overwrite || output.existing() == null)) {
             throw IOException("Could not publish the transcript")
         }
         markLocalCompleted(taskId)
@@ -191,30 +221,69 @@ class TranscriptionJobService : JobService() {
         }
     }
 
-    private fun loadLocalCheckpoint(checkpoint: AtomicFile): LocalCheckpoint {
+    private fun loadLocalCheckpoint(
+        checkpoint: AtomicFile,
+        expectedModelKey: String,
+        sourceUri: String,
+        sourceSize: Long?,
+        sourceModified: Long?,
+    ): LocalCheckpoint {
         val raw = try {
             checkpoint.readFully().toString(Charsets.UTF_8)
         } catch (_: FileNotFoundException) {
-            return LocalCheckpoint(0, "")
+            return LocalCheckpoint(0, "", expectedModelKey, sourceUri, sourceSize, sourceModified)
         }
         val parsed = parseLocalCheckpoint(raw)
-        if (parsed != null) return parsed
+        if (parsed != null) {
+            val legacyQwenAuto = "qwen:${QwenAsr.MODEL_REVISION}:auto"
+            val modelMatches = when {
+                parsed.modelKey == expectedModelKey -> true
+                parsed.modelKey == null -> expectedModelKey == legacyQwenAuto
+                else -> false
+            }
+            val sourceMatches =
+                (parsed.sourceUri == null || parsed.sourceUri == sourceUri) &&
+                    (parsed.sourceSize == null || sourceSize == null || parsed.sourceSize == sourceSize) &&
+                    (parsed.sourceModified == null || sourceModified == null ||
+                        parsed.sourceModified == sourceModified)
+            if (modelMatches && sourceMatches) {
+                return parsed.copy(
+                    modelKey = expectedModelKey,
+                    sourceUri = parsed.sourceUri ?: sourceUri,
+                    sourceSize = parsed.sourceSize ?: sourceSize,
+                    sourceModified = parsed.sourceModified ?: sourceModified,
+                )
+            }
+            Log.i(TAG, "Discarding transcription checkpoint for a different model or recording")
+            runCatching { checkpoint.delete() }
+            return LocalCheckpoint(0, "", expectedModelKey, sourceUri, sourceSize, sourceModified)
+        }
         Log.w(TAG, "Discarding corrupt transcription checkpoint")
         runCatching { checkpoint.delete() }
-        return LocalCheckpoint(0, "")
+        return LocalCheckpoint(0, "", expectedModelKey, sourceUri, sourceSize, sourceModified)
     }
 
-    private fun transcribeWebDav(stopped: () -> Boolean): Boolean {
-        val prefs = Preferences(this)
-        if (!prefs.transcriptionEnabled) return false
+    private fun transcribeWebDav(
+        stopped: () -> Boolean,
+        model: SelectedTranscriptionModel,
+        tinyAsrThreads: Int,
+    ): Boolean {
+        if (!TranscriptionModel.isTranscriptionEnabled(this)) return false
         val queue = WebDavQueue(this)
         if (!queue.hasPendingTranscription()) return false
-        TranscriptionModel.refresh(this)
-        val directory = TranscriptionModel.installedDirectory(this) ?: return true
+        val directory = TranscriptionModel.installedDirectory(this, model) ?: return true
         queue.prepareTranscripts(
-            stopped = { stopped() || !prefs.transcriptionEnabled },
+            stopped = { stopped() || !TranscriptionModel.isTranscriptionEnabled(this) },
             transcribe = { taskId, uri, checkpoint, checkStopped ->
-                transcribeRecording(uri, directory, checkpoint, taskId, checkStopped)
+                transcribeRecording(
+                    uri = uri,
+                    directory = directory,
+                    model = model,
+                    checkpoint = checkpoint,
+                    taskId = taskId,
+                    stopped = checkStopped,
+                    tinyAsrThreads = tinyAsrThreads,
+                )
             },
         )
         return false
@@ -223,11 +292,25 @@ class TranscriptionJobService : JobService() {
     private fun transcribeRecording(
         uri: Uri,
         directory: File,
+        model: SelectedTranscriptionModel,
         checkpoint: AtomicFile,
         taskId: String,
         stopped: () -> Boolean,
+        tinyAsrThreads: Int = 0,
+        overwrite: Boolean = false,
     ): String {
-        val progress = loadLocalCheckpoint(checkpoint)
+        val modelKey = model.checkpointKey
+        val sourceUri = uri.toString()
+        val sourceDocument = uri.toDocumentFile(this)
+        val sourceSize = sourceDocument.length().takeIf { it > 0L }
+        val sourceModified = sourceDocument.lastModified().takeIf { it > 0L }
+        val progress = loadLocalCheckpoint(
+            checkpoint,
+            modelKey,
+            sourceUri,
+            sourceSize,
+            sourceModified,
+        )
         val completed = progress.chunks
         val savedChunks = completed.takeIf { it > 0 }
         updateTask(taskId) { current ->
@@ -242,7 +325,7 @@ class TranscriptionJobService : JobService() {
         }
         val transcript = StringBuilder(progress.text)
         var chunks = 0
-        var model: QwenAsr? = null
+        var recognizer: TranscriptionRecognizer? = null
         var totalChunks: Int? = null
         var lastDecodeUpdate = 0L
         try {
@@ -300,7 +383,7 @@ class TranscriptionJobService : JobService() {
                 chunks++
                 if (chunks > completed) {
                     if (samples.any { abs(it) > 0.001f }) {
-                        val engine = model ?: run {
+                        val engine = recognizer ?: run {
                             val now = System.currentTimeMillis()
                             updateTask(taskId) {
                                 it.copy(
@@ -311,7 +394,8 @@ class TranscriptionJobService : JobService() {
                                     updatedAt = now,
                                 )
                             }
-                            QwenAsr(directory).also { model = it }
+                            TranscriptionModel.createRecognizer(model, directory, tinyAsrThreads)
+                                .also { recognizer = it }
                         }
                         val now = System.currentTimeMillis()
                         updateTask(taskId) {
@@ -332,7 +416,13 @@ class TranscriptionJobService : JobService() {
                         }
                     }
                     if (stopped()) throw InterruptedIOException()
-                    val state = JSONObject().put("chunks", chunks).put("text", transcript.toString())
+                    val state = JSONObject()
+                        .put("chunks", chunks)
+                        .put("text", transcript.toString())
+                        .put("modelKey", modelKey)
+                        .put("sourceUri", sourceUri)
+                    if (sourceSize != null) state.put("sourceSize", sourceSize)
+                    if (sourceModified != null) state.put("sourceModified", sourceModified)
                     val stream = checkpoint.startWrite()
                     try {
                         stream.write(state.toString().toByteArray(Charsets.UTF_8))
@@ -356,7 +446,7 @@ class TranscriptionJobService : JobService() {
                 }
             }
         } finally {
-            model?.close()
+            recognizer?.close()
         }
         return transcript.toString()
     }
@@ -372,6 +462,7 @@ class TranscriptionJobService : JobService() {
         uri: String,
         path: String,
         manual: Boolean,
+        overwrite: Boolean,
     ) {
         val label = labelForRecording(path, uri)
         val now = System.currentTimeMillis()
@@ -384,6 +475,7 @@ class TranscriptionJobService : JobService() {
             defaultSourceUri = uri,
             defaultSourcePath = path,
             defaultManual = manual,
+            defaultOverwrite = overwrite,
         ) { current ->
             if (current.status == TaskStatus.CANCELLED) {
                 current
@@ -400,6 +492,7 @@ class TranscriptionJobService : JobService() {
                     sourcePath = current.sourcePath ?: path,
                     jobId = current.jobId ?: jobId,
                     manual = current.manual || manual,
+                    overwrite = current.overwrite || overwrite,
                     chunkIndex = null,
                     decodedSamples = null,
                     fileIndex = null,
@@ -455,7 +548,7 @@ class TranscriptionJobService : JobService() {
         val now = System.currentTimeMillis()
         val chunks = readLocalCheckpointChunks(this, jobId)
         TranscriptionTasks.modifyExisting(this, taskId, skipIfCancelled = true) { current ->
-            if (!current.isActive) {
+            if (current.status != TaskStatus.RUNNING) {
                 current
             } else {
                 current.copy(
@@ -475,6 +568,15 @@ class TranscriptionJobService : JobService() {
 
     private fun errorCodeFor(e: Exception): String = when {
         e.message == "Offline transcription model is missing" -> "model_missing"
+        e is IOException && e.message?.let { message ->
+            message.contains("Qwen3-ASR model files are missing") ||
+                message.contains("Failed to load Qwen3-ASR model") ||
+                message.contains("TinyASR model files are missing") ||
+                message.contains("Failed to load TinyASR model")
+        } == true -> "model_missing"
+        e is IOException && e.message?.let { message ->
+            message.startsWith("Qwen3-ASR") || message.startsWith("TinyASR")
+        } == true -> "engine"
         e is FileNotFoundException -> "audio_missing"
         e is SecurityException -> "permission"
         e is IOException -> "audio"
@@ -500,11 +602,18 @@ class TranscriptionJobService : JobService() {
 
     companion object {
         private const val TAG = "TranscriptionJob"
+        internal const val MAX_PARALLEL_LOCAL_TRANSCRIPTIONS = 3
+        private const val TINYASR_THREADS_PER_JOB = 2
         private const val WEBDAV_IMMEDIATE = -1
         private const val WEBDAV_RECOVERY = -2
         private const val PROGRESS_UPDATE_INTERVAL_MS = 1_000L
-        // Keep only one native inference context alive, including across JobService restarts.
-        private val executor = Executors.newSingleThreadExecutor()
+        // TinyASR models are small enough to run a few jobs in parallel. Qwen contexts are large
+        // and share process-wide kernel buffers, so only one Qwen job may run at a time. WebDAV
+        // queue processing is serialized so two scheduled WebDAV jobs cannot claim the same entry.
+        private val executor = Executors.newFixedThreadPool(MAX_PARALLEL_LOCAL_TRANSCRIPTIONS)
+        private val qwenGate = Semaphore(1, true)
+        private val tinyAsrGate = Semaphore(MAX_PARALLEL_LOCAL_TRANSCRIPTIONS, true)
+        private val webDavGate = Semaphore(1, true)
         private val queueExecutor = Executors.newSingleThreadScheduledExecutor()
 
         private fun isWebDavJob(id: Int) = id == WEBDAV_IMMEDIATE || id == WEBDAV_RECOVERY
@@ -664,7 +773,7 @@ class TranscriptionJobService : JobService() {
         fun enqueue(context: Context, file: OutputFile) {
             val app = context.applicationContext
             val prefs = Preferences(app)
-            if (!prefs.transcriptionEnabled || !isUnlocked(app)) return
+            if (!TranscriptionModel.isTranscriptionEnabled(app) || !isUnlocked(app)) return
             if (file.uri.scheme == ContentResolver.SCHEME_FILE &&
                 file.uri.toFile().startsWith(prefs.directBootCompletedDir)) return
 
@@ -696,7 +805,11 @@ class TranscriptionJobService : JobService() {
         }
 
         @Synchronized
-        fun enqueueManual(context: Context, files: List<OutputFile>): ManualTranscriptionResult {
+        fun enqueueManual(
+            context: Context,
+            files: List<OutputFile>,
+            overwriteExisting: Boolean = false,
+        ): ManualTranscriptionResult {
             val app = context.applicationContext
             if (files.isEmpty()) {
                 return ManualTranscriptionResult(0, 0, 0, false)
@@ -741,11 +854,11 @@ class TranscriptionJobService : JobService() {
                             failed++
                             continue
                         }
-                        if (transcriptExists(app, file)) {
+                        if (uriString in activeUris) {
                             skipped++
                             continue
                         }
-                        if (uriString in activeUris) {
+                        if (!overwriteExisting && transcriptExists(app, file)) {
                             skipped++
                             continue
                         }
@@ -758,7 +871,11 @@ class TranscriptionJobService : JobService() {
                             val chunks = readLocalCheckpointChunks(app, previous.jobId)
                             val resumed = store.modifyExisting(previous.id) { current ->
                                 retryLocalTask(current, chunks, System.currentTimeMillis())
-                                    ?.copy(manual = true, sourcePath = file.path) ?: current
+                                    ?.copy(
+                                        manual = true,
+                                        sourcePath = file.path,
+                                        overwrite = overwriteExisting,
+                                    ) ?: current
                             }
                             if (resumed?.status == TaskStatus.QUEUED) {
                                 createdIds.add(resumed.id)
@@ -779,6 +896,7 @@ class TranscriptionJobService : JobService() {
                             defaultSourceUri = uriString,
                             defaultSourcePath = file.path,
                             defaultManual = true,
+                            defaultOverwrite = overwriteExisting,
                         ) { it }
                         if (created == null || created.sourceUri != uriString) {
                             failed++
@@ -871,7 +989,7 @@ class TranscriptionJobService : JobService() {
                     tasks = tasks,
                     pendingLocalJobIds = pendingLocalIds,
                     maxSlots = MAX_PENDING_LOCAL_JOBS,
-                    transcriptionEnabled = prefs.transcriptionEnabled,
+                    transcriptionEnabled = TranscriptionModel.isTranscriptionEnabled(app),
                 )
                 for (task in candidates) {
                     val jobId = task.jobId ?: continue
@@ -881,6 +999,7 @@ class TranscriptionJobService : JobService() {
                         putString(TRANSCRIPTION_URI_EXTRA, uriString)
                         putString(TRANSCRIPTION_PATH_EXTRA, path)
                         putBoolean(TRANSCRIPTION_MANUAL_EXTRA, task.manual)
+                        putBoolean(TRANSCRIPTION_OVERWRITE_EXTRA, task.overwrite)
                     }
                     val job = JobInfo.Builder(jobId, component)
                         .setExtras(extras)
@@ -930,7 +1049,7 @@ class TranscriptionJobService : JobService() {
             val uriString = task.sourceUri ?: return false
             val path = task.sourcePath ?: return false
             val prefs = Preferences(app)
-            if ((!task.manual && !prefs.transcriptionEnabled) ||
+            if ((!task.manual && !TranscriptionModel.isTranscriptionEnabled(app)) ||
                 !TranscriptionModel.isReady(app)
             ) {
                 return false

@@ -28,6 +28,10 @@
     <string name="recordings_transcription_unavailable">转写模型不可用，请在设置中配置。</string>
     <string name="recordings_open_settings">设置</string>
     <string name="recordings_transcription_failed">无法加入转写队列</string>
+    <string name="recordings_overwrite_title">覆盖已有转录文本？</string>
+    <string name="recordings_overwrite_message">所选录音中有 %1$d 个已有转录文本。是否覆盖？</string>
+    <string name="recordings_overwrite_confirm">全部覆盖</string>
+    <string name="recordings_overwrite_skip">跳过已有</string>
 
     <string name="recordings_playback_title">播放</string>
     <string name="recordings_play">播放</string>

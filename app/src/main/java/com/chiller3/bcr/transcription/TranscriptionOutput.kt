@@ -18,6 +18,7 @@ import com.chiller3.bcr.extension.findNestedFile
 import com.chiller3.bcr.extension.toDocumentFile
 import com.chiller3.bcr.output.OutputFilenameGenerator
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 
@@ -38,32 +39,65 @@ internal class TranscriptionOutput private constructor(
         }
     }
 
-    fun write(context: Context, text: String, stopped: () -> Boolean): DocumentFile? {
+    fun write(
+        context: Context,
+        text: String,
+        stopped: () -> Boolean,
+        overwrite: Boolean = false,
+    ): DocumentFile? {
         fun checkStopped() {
             if (stopped() || !audio.exists()) throw InterruptedIOException()
         }
 
         checkStopped()
-        if (existing() != null) return null
+        val current = existing()
+        if (current != null && !overwrite) return null
+        val bytes = text.toByteArray(Charsets.UTF_8)
 
         if (parent.uri.scheme == ContentResolver.SCHEME_FILE) {
-            val target = File(parent.uri.toFile(), name)
-            val file = AtomicFile(target)
-            val stream = file.startWrite()
+            val directory = parent.uri.toFile()
+            val target = File(directory, name)
+            val temp = File(directory, ".$name.${System.nanoTime()}.tmp")
             try {
-                stream.write(text.toByteArray(Charsets.UTF_8))
+                FileOutputStream(temp).use { output ->
+                    output.write(bytes)
+                    output.fd.sync()
+                }
                 checkStopped()
-                file.finishWrite(stream)
+                if (target.exists() && !overwrite) return null
+                if (!temp.renameTo(target)) throw IOException("Could not publish the transcript")
+                if (!target.isFile) throw IOException("Could not publish the transcript")
+                return DocumentFile.fromFile(target)
+            } finally {
+                if (temp.exists()) temp.delete()
+            }
+        }
+
+        if (current != null) {
+            val temp = parent.createFileCompat(MIME_TYPE, "$baseName.transcript.tmp")
+                ?: throw IOException("Could not create transcript")
+            var published = false
+            try {
+                val stream = context.contentResolver.openOutputStream(temp.uri, "wt")
+                    ?: throw IOException("Could not open transcript for writing")
+                stream.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
+                checkStopped()
+                if (temp.renameTo(name)) {
+                    published = true
+                    return temp
+                }
+                // Some providers cannot replace an existing document by rename. The text was
+                // fully written and checked above, so only now truncate the old document.
+                val existingStream = context.contentResolver.openOutputStream(current.uri, "wt")
+                    ?: throw IOException("Could not open transcript for writing")
+                existingStream.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
+                return current
             } catch (e: Exception) {
-                file.failWrite(stream)
+                temp.delete()
                 throw e
+            } finally {
+                if (!published && temp.exists()) temp.delete()
             }
-            if (stopped() || !audio.exists()) {
-                file.delete()
-                return null
-            }
-            if (!target.isFile) throw IOException("Could not publish the transcript")
-            return DocumentFile.fromFile(target)
         }
 
         // The text is fully assembled before opening the SAF document. Avoid a second copy

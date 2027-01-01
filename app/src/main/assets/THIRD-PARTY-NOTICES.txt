@@ -22,6 +22,20 @@ Qwen3-ASR-0.6B model weights - Apache-2.0
   The model is downloaded at runtime by the user; it is not bundled in the
   APK. Full Apache-2.0 text: licenses/Apache-2.0.txt
 
+TinyASR speech recognition library - Apache-2.0
+  Source: https://github.com/dkaraush/tinyasr
+  Pinned commit: 388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454
+  Vendored Rust sources and headers are under app/src/main/cpp/tinyasr/
+  with the upstream license in that directory. The Android build adds its
+  own JNI bridge in app/src/main/cpp/tinyasr_jni.c. Full Apache-2.0 text:
+  licenses/Apache-2.0.txt
+
+TinyASR model files - Apache-2.0
+  Source: https://huggingface.co/TelegramMessenger/TinyASR
+  Pinned revision: a0af25f631486ab93cc7dcc692123e968d31830d
+  Language packs and helper models are downloaded at runtime by the user;
+  they are not bundled in the APK.
+
 Kudzu 6.1.2 - BSD-3-Clause
   io.github.copper-leaf:kudzu-core / kudzu-core-android
   Copyright (c) 2021, Copper Leaf

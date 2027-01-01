@@ -50,6 +50,20 @@ class TranscriptionTasksTest {
         assertNotNull(parsed)
         assertEquals(3, parsed!!.chunks)
         assertEquals("hello\nworld\n", parsed.text)
+        assertNull(parsed.modelKey)
+    }
+
+    @Test
+    fun parseCheckpointWithModelKey() {
+        val parsed = parseLocalCheckpoint(
+            """{"chunks":2,"text":"hi\n","modelKey":"tinyasr:en","sourceUri":"content://example/audio","sourceSize":123,"sourceModified":456}""",
+        )
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.chunks)
+        assertEquals("tinyasr:en", parsed.modelKey)
+        assertEquals("content://example/audio", parsed.sourceUri)
+        assertEquals(123L, parsed.sourceSize)
+        assertEquals(456L, parsed.sourceModified)
     }
 
     @Test
@@ -135,6 +149,14 @@ class TranscriptionTasksTest {
         val retried = retryLocalTask(failed, savedChunks = null, now = 400L)
         assertNotNull(retried)
         assertEquals(true, retried!!.manual)
+    }
+
+    @Test
+    fun retryPreservesOverwrite() {
+        val failed = task(status = TaskStatus.FAILED, manual = true).copy(overwrite = true)
+        val retried = retryLocalTask(failed, savedChunks = null, now = 400L)
+        assertNotNull(retried)
+        assertEquals(true, retried!!.overwrite)
     }
 
     @Test
@@ -285,6 +307,7 @@ class TranscriptionTasksTest {
             updatedAt = 1L,
         )
         assertEquals(false, legacy.manual)
+        assertEquals(false, legacy.overwrite)
         assertEquals(true, shouldCancelOnAutomaticDisable(legacy))
     }
 

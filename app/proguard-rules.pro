@@ -35,7 +35,10 @@
     void main(java.lang.String[]);
 }
 
-# JNI entry points for the Qwen3-ASR native wrapper.
+# JNI entry points for the offline transcription native wrappers.
 -keep class com.chiller3.bcr.transcription.QwenAsr {
+    private static native <methods>;
+}
+-keep class com.chiller3.bcr.transcription.TinyAsr {
     private static native <methods>;
 }

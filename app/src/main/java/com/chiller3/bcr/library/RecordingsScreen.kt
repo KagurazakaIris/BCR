@@ -108,6 +108,7 @@ internal fun RecordingsScreen(
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedUris by viewModel.selectedUris.collectAsStateWithLifecycle()
     val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
+    val pendingTranscription by viewModel.pendingTranscription.collectAsStateWithLifecycle()
     val visibleRecordings = listState.visibleRecordings
 
     val context = LocalContext.current
@@ -433,6 +434,41 @@ internal fun RecordingsScreen(
             },
         )
     }
+
+    pendingTranscription?.let { pending ->
+        OverwriteTranscriptionDialog(
+            existingCount = pending.existingCount,
+            onOverwrite = { viewModel.resolvePendingTranscription(overwriteExisting = true) },
+            onSkipExisting = { viewModel.resolvePendingTranscription(overwriteExisting = false) },
+            onDismiss = viewModel::dismissPendingTranscription,
+        )
+    }
+}
+
+@Composable
+private fun OverwriteTranscriptionDialog(
+    existingCount: Int,
+    onOverwrite: () -> Unit,
+    onSkipExisting: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(R.string.recordings_overwrite_title)) },
+        text = {
+            Text(text = stringResource(R.string.recordings_overwrite_message, existingCount))
+        },
+        confirmButton = {
+            TextButton(onClick = onOverwrite) {
+                Text(text = stringResource(R.string.recordings_overwrite_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onSkipExisting) {
+                Text(text = stringResource(R.string.recordings_overwrite_skip))
+            }
+        },
+    )
 }
 
 @Composable

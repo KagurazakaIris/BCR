@@ -28,6 +28,10 @@
     <string name="recordings_transcription_unavailable">Transcription model unavailable. Set it up in Settings.</string>
     <string name="recordings_open_settings">Settings</string>
     <string name="recordings_transcription_failed">Could not queue transcription</string>
+    <string name="recordings_overwrite_title">Overwrite existing transcripts?</string>
+    <string name="recordings_overwrite_message">%1$d selected recordings already have transcripts. Overwrite them?</string>
+    <string name="recordings_overwrite_confirm">Overwrite all</string>
+    <string name="recordings_overwrite_skip">Skip existing</string>
 
     <string name="recordings_playback_title">Playback</string>
     <string name="recordings_play">Play</string>

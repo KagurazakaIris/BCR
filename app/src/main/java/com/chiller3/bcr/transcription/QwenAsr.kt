@@ -17,7 +17,10 @@ import java.io.IOException
  * Instances are safe to use from multiple threads, but calls are serialized
  * because the underlying engine has process-wide scratch/thread state.
  */
-class QwenAsr(modelDir: File) : AutoCloseable {
+class QwenAsr(
+    modelDir: File,
+    language: String? = null,
+) : TranscriptionRecognizer {
     private val lock = Any()
     private var handle: Long
 
@@ -34,13 +37,17 @@ class QwenAsr(modelDir: File) : AutoCloseable {
             throw IOException("Failed to load Qwen3-ASR model from $directory")
         }
         handle = created
+        if (language != null && !nativeSetLanguage(handle, language)) {
+            close()
+            throw IOException("Qwen3-ASR does not support language: $language")
+        }
     }
 
     /**
      * Transcribe mono 16 kHz float PCM in [-1, 1]. Long inputs are segmented by
      * the native engine; callers should normally pass bounded chunks.
      */
-    fun transcribe(samples: FloatArray): String {
+    override fun transcribe(samples: FloatArray): String {
         synchronized(lock) {
             check(handle != 0L) { "QwenAsr is closed" }
             if (samples.isEmpty()) {
@@ -65,8 +72,67 @@ class QwenAsr(modelDir: File) : AutoCloseable {
     companion object {
         const val MODEL_REPOSITORY = "Qwen/Qwen3-ASR-0.6B"
         const val MODEL_REVISION = "5eb144179a02acc5e5ba31e748d22b0cf3e303b0"
+        const val MODELS_PAGE = "https://huggingface.co/$MODEL_REPOSITORY"
+
+        val KNOWN_LANGUAGES = listOf(
+            "Chinese", "English", "Cantonese", "Arabic", "German", "French",
+            "Spanish", "Portuguese", "Indonesian", "Italian", "Korean", "Russian",
+            "Thai", "Vietnamese", "Japanese", "Turkish", "Hindi", "Malay", "Dutch",
+            "Swedish", "Danish", "Finnish", "Polish", "Czech", "Filipino",
+            "Persian", "Greek", "Romanian", "Hungarian", "Macedonian",
+        )
+
+        private val LANGUAGE_CODES = mapOf(
+            "Chinese" to "zh",
+            "English" to "en",
+            "Cantonese" to "yue",
+            "Arabic" to "ar",
+            "German" to "de",
+            "French" to "fr",
+            "Spanish" to "es",
+            "Portuguese" to "pt",
+            "Indonesian" to "id",
+            "Italian" to "it",
+            "Korean" to "ko",
+            "Russian" to "ru",
+            "Thai" to "th",
+            "Vietnamese" to "vi",
+            "Japanese" to "ja",
+            "Turkish" to "tr",
+            "Hindi" to "hi",
+            "Malay" to "ms",
+            "Dutch" to "nl",
+            "Swedish" to "sv",
+            "Danish" to "da",
+            "Finnish" to "fi",
+            "Polish" to "pl",
+            "Czech" to "cs",
+            "Filipino" to "fil",
+            "Persian" to "fa",
+            "Greek" to "el",
+            "Romanian" to "ro",
+            "Hungarian" to "hu",
+            "Macedonian" to "mk",
+        )
 
         private val REQUIRED_FILES = listOf("model.safetensors", "vocab.json", "merges.txt")
+
+        fun supportedLanguages(): List<String> {
+            if (!ensureLibraryLoaded()) return KNOWN_LANGUAGES
+            val csv = try {
+                nativeSupportedLanguages()
+            } catch (_: LinkageError) {
+                return KNOWN_LANGUAGES
+            }
+            return csv?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?.takeIf { it.isNotEmpty() } ?: KNOWN_LANGUAGES
+        }
+
+        fun displayName(languageName: String, locale: java.util.Locale = java.util.Locale.getDefault()): String {
+            val code = LANGUAGE_CODES[languageName] ?: return languageName
+            val display = java.util.Locale.forLanguageTag(code).getDisplayLanguage(locale)
+            return display.takeIf { it.isNotBlank() } ?: languageName
+        }
 
         private const val LIBRARY_NAME = "bcr_qwen_asr"
 
@@ -118,6 +184,12 @@ class QwenAsr(modelDir: File) : AutoCloseable {
 
         @JvmStatic
         private external fun nativeTranscribe(handle: Long, samples: FloatArray): ByteArray?
+
+        @JvmStatic
+        private external fun nativeSetLanguage(handle: Long, language: String): Boolean
+
+        @JvmStatic
+        private external fun nativeSupportedLanguages(): String?
 
         @JvmStatic
         private external fun nativeDestroy(handle: Long)

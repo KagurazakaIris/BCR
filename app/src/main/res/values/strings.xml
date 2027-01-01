@@ -52,20 +52,35 @@
     <string name="pref_header_transcription">Transcription</string>
     <string name="pref_transcription_name">Offline transcription</string>
     <string name="pref_transcription_unsupported">Not supported on this device.</string>
+    <string name="pref_transcription_model_name">Transcription model</string>
+    <string name="pref_transcription_language_name">Language</string>
+    <string name="transcription_model_name_qwen">Qwen3-ASR-0.6B</string>
+    <string name="transcription_model_name_tinyasr">TinyASR</string>
+    <string name="pref_transcription_model_qwen_desc">Higher accuracy</string>
+    <string name="pref_transcription_model_tinyasr_desc">Faster and smaller</string>
+    <string name="transcription_language_auto">Automatic</string>
+    <string name="transcription_language_selected">Selected</string>
+    <string name="transcription_language_downloaded">Downloaded</string>
     <string name="pref_transcription_desc_ready">Qwen3-ASR-0.6B is ready for on-device transcription.</string>
+    <string name="pref_transcription_desc_ready_tinyasr">TinyASR (%1$s) is ready for on-device transcription.</string>
     <string name="pref_transcription_desc_download">Download Qwen3-ASR-0.6B (%1$s) to transcribe recordings on-device.</string>
+    <string name="pref_transcription_desc_download_tinyasr">Download TinyASR %1$s (%2$s) to transcribe recordings on-device.</string>
     <string name="pref_transcription_downloading">Downloading Qwen3-ASR-0.6B\u2026</string>
     <string name="pref_transcription_downloading_progress">Downloading Qwen3-ASR-0.6B\u2026 %1$d%%</string>
+    <string name="pref_transcription_downloading_tinyasr">Downloading TinyASR %1$s\u2026</string>
+    <string name="pref_transcription_downloading_progress_tinyasr">Downloading TinyASR %1$s\u2026 %2$d%%</string>
     <string name="pref_transcription_failed">Model download failed.</string>
     <string name="pref_transcription_retry_name">Retry download</string>
-    <string name="pref_transcription_retry_desc">Download Qwen3-ASR-0.6B again.</string>
+    <string name="pref_transcription_retry_desc">Download the transcription model again.</string>
 
     <!-- Transcription consent dialog -->
     <string name="transcription_consent_title">Download offline transcription model?</string>
     <string name="transcription_consent_message">Download Qwen3-ASR-0.6B from Hugging Face over an unmetered connection (%1$s). Future recordings will be transcribed on this device.</string>
+    <string name="transcription_consent_message_tinyasr">Download the TinyASR %1$s language pack from Hugging Face over an unmetered connection (%2$s). Future recordings will be transcribed on this device.</string>
     <string name="transcription_consent_confirm">Download</string>
     <string name="transcription_model_page">Official model on Hugging Face</string>
     <string name="transcription_model_download_title">Qwen3-ASR-0.6B model</string>
+    <string name="transcription_tinyasr_download_title">TinyASR %1$s</string>
     <string name="transcription_saved">Call transcript saved</string>
     <string name="transcription_failed">Could not transcribe the call recording</string>
 

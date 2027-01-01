@@ -92,7 +92,9 @@ As the name alludes, BCR intends to be a basic as possible. The project will hav
 
 Open **Recordings** from the main screen to play local recordings, view call details and transcripts, or rename and delete files. Calls appear with their saved details when metadata is available; older recordings without metadata still appear by filename. You can request offline transcription for one recording, selected recordings, or the entire library once the model is installed. When renaming or deleting audio, you can explicitly include the matching metadata and transcript. The library reads the selected output directory and BCR's fallback directory. Recordings already archived to WebDAV are stored on the server.
 
-Search the local library by transcript content or phone number. Search is case-insensitive and supports multiple keywords; filenames, paths, and contact names are not searched. Select-all and batch transcription apply only to the current results.
+Search the local library by transcript content or phone number. Search is case-insensitive and supports multiple keywords; filenames, paths, and contact names are not searched. Select-all and batch transcription apply only to the current results. When selected recordings already have transcripts, BCR asks whether to overwrite all of them or skip the existing transcripts. Batch TinyASR transcription can run up to three jobs in parallel; Qwen3-ASR runs one job at a time.
+
+Choose the offline transcription model and its language from **Settings → Transcription**. TinyASR uses smaller per-language packs and can run several batch jobs in parallel; Qwen3-ASR offers higher accuracy and can detect the language automatically or use a forced language.
 
 Open **Transcription tasks** from the library to follow queued and running work. The task view shows queue position, processing stage, elapsed time, and measured segment progress when available. Progress updates at segment boundaries; it does not estimate word-by-word progress inside a segment.
 
@@ -207,11 +209,11 @@ Note that due to Android Storage Access Framework's poor performance, using subd
 
 ## Offline transcription
 
-Offline transcription is off by default. To enable it, confirm the approximately 1.88 GB download from the [official Qwen Hugging Face repository](https://huggingface.co/Qwen/Qwen3-ASR-0.6B). The download waits for an unmetered connection and uses up to about 3.8 GB of storage during installation. Transcription requires an arm64 or x86-64 device with at least 5 GiB of RAM reported by Android.
+Offline transcription is off by default. Choose **Qwen3-ASR-0.6B** ([official Hugging Face repository](https://huggingface.co/Qwen/Qwen3-ASR-0.6B), approximately 1.88 GB, about 3.8 GB during installation, at least 5 GiB RAM reported by Android) or **TinyASR** ([TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR), about 30–45 MB per language pack including helpers). TinyASR uses exactly one selected language at a time, so choosing TinyASR or changing its language prompts to download the corresponding language pack. Qwen3-ASR can detect the language automatically or use a selected language. Downloads wait for an unmetered connection. Transcription requires an arm64 or x86-64 device.
 
 Open **Transcription tasks** to see queued and running work, including the current processing stage and progress. Finished jobs leave the list; saved transcripts appear with their recordings in **Recordings**.
 
-After the model is ready, BCR transcribes newly saved recordings in the background and saves a UTF-8 `*.transcript.txt` file next to each recording. Recordings made before the first device unlock are eligible after they move to the output directory or the WebDAV queue becomes accessible. The job may be delayed while the battery is low, and processing on the CPU can take longer than the call itself. Turning transcription off cancels pending local-only jobs and pauses WebDAV entries already waiting for a transcript until transcription is enabled again. The verified model is kept for later use.
+After the model is ready, BCR transcribes newly saved recordings in the background and saves a UTF-8 `*.transcript.txt` file next to each recording. Recordings made before the first device unlock are eligible after they move to the output directory or the WebDAV queue becomes accessible. The job may be delayed while the battery is low, and processing on the CPU can take longer than the call itself. Turning transcription off cancels pending local-only jobs and pauses WebDAV entries already waiting for a transcript until transcription is enabled again. Verified models are kept for later use; when switching models or languages, downloaded models remain available.
 
 ## Metadata file
 

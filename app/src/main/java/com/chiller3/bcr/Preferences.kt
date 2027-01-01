@@ -27,6 +27,7 @@ import com.chiller3.bcr.rule.LegacyRecordRule
 import com.chiller3.bcr.rule.RecordRule
 import com.chiller3.bcr.settings.SettingsActivity
 import com.chiller3.bcr.template.Template
+import com.chiller3.bcr.transcription.TranscriptionEngine
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -48,6 +49,9 @@ class Preferences(initialContext: Context) {
         private const val PREF_FORMAT_AUDIO_SOURCE = "audio_source"
         private const val PREF_MIN_DURATION = "min_duration"
         private const val PREF_TRANSCRIPTION_ENABLED = "transcription_enabled"
+        private const val PREF_TRANSCRIPTION_ENGINE = "transcription_engine"
+        private const val PREF_QWEN_LANGUAGE = "qwen_language"
+        private const val PREF_TINYASR_LANGUAGE = "tinyasr_language"
         private const val PREF_RECORD_TELECOM_APPS = "record_telecom_apps"
         private const val PREF_RECORD_DIALING_STATE = "record_dialing_state"
         private const val PREF_NOTIFICATION_OPEN_DIR = "notification_open_dir"
@@ -398,7 +402,64 @@ class Preferences(initialContext: Context) {
 
     var transcriptionEnabled: Boolean
         get() = prefs.getBoolean(PREF_TRANSCRIPTION_ENABLED, false)
-        set(enabled) = prefs.edit { putBoolean(PREF_TRANSCRIPTION_ENABLED, enabled) }
+        set(enabled) {
+            prefs.edit { putBoolean(PREF_TRANSCRIPTION_ENABLED, enabled) }
+            writeTranscriptionSelection()
+        }
+
+    var transcriptionEngine: TranscriptionEngine
+        get() = TranscriptionEngine.fromPref(prefs.getString(PREF_TRANSCRIPTION_ENGINE, null))
+        set(engine) {
+            prefs.edit { putString(PREF_TRANSCRIPTION_ENGINE, engine.prefValue) }
+            writeTranscriptionSelection()
+        }
+
+    /** Qwen forced language name, or null for automatic detection. */
+    var qwenLanguage: String?
+        get() = prefs.getString(PREF_QWEN_LANGUAGE, null)?.takeIf { it.isNotBlank() }
+        set(language) {
+            prefs.edit {
+                if (language == null) remove(PREF_QWEN_LANGUAGE) else putString(PREF_QWEN_LANGUAGE, language)
+            }
+            writeTranscriptionSelection()
+        }
+
+    /** TinyASR language code, or null to follow the device language. */
+    var tinyAsrLanguage: String?
+        get() = prefs.getString(PREF_TINYASR_LANGUAGE, null)?.takeIf { it.isNotBlank() }
+        set(language) {
+            prefs.edit {
+                if (language == null) remove(PREF_TINYASR_LANGUAGE) else putString(PREF_TINYASR_LANGUAGE, language)
+            }
+            writeTranscriptionSelection()
+        }
+
+    /**
+     * The transcription process runs separately and Android does not keep SharedPreferences
+     * coherent across processes. Mirror the model/language selection to a small atomic file so
+     * queued jobs always observe the latest selection.
+     */
+    private fun writeTranscriptionSelection() {
+        val engine = prefs.getString(PREF_TRANSCRIPTION_ENGINE, null)
+            ?: TranscriptionEngine.QWEN.prefValue
+        val qwen = prefs.getString(PREF_QWEN_LANGUAGE, null).orEmpty()
+        val tiny = prefs.getString(PREF_TINYASR_LANGUAGE, null).orEmpty()
+        val enabled = if (prefs.getBoolean(PREF_TRANSCRIPTION_ENABLED, false)) "1" else "0"
+        val dir = context.filesDir
+        val tmp = File(dir, "transcription-selection.tmp")
+        val target = File(dir, "transcription-selection")
+        try {
+            tmp.writeText("$engine\n$qwen\n$tiny\n$enabled\n")
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                }
+            }
+        } catch (_: Exception) {
+            tmp.delete()
+        }
+    }
 
     /** Whether to record calls from telecom-integrated apps. */
     var recordTelecomApps: Boolean

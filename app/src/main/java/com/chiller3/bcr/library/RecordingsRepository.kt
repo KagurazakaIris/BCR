@@ -499,7 +499,7 @@ internal class RecordingsRepository(context: Context) {
                 val childName = child.name
                 if (childName.isEmpty() || isSymbolicLink(child)) continue
                 if (child.isDirectory) {
-                    if (depth == 0 && childName == TranscriptionModel.DIRECTORY_NAME) continue
+                    if (depth == 0 && childName in TranscriptionModel.EXTERNAL_DIRECTORY_NAMES) continue
                     if (!isSafeRelativePathSegment(childName)) {
                         Log.w(TAG, "Skipping local directory with unsafe name")
                         continue
@@ -594,7 +594,7 @@ internal class RecordingsRepository(context: Context) {
                 for (entry in children) {
                     parentCache[contentCacheKey(treeUri, entry.docId)] = parentDocId
                     if (entry.isDirectory) {
-                        if (depth == 0 && entry.name == TranscriptionModel.DIRECTORY_NAME) continue
+                        if (depth == 0 && entry.name in TranscriptionModel.EXTERNAL_DIRECTORY_NAMES) continue
                         if (!isSafeRelativePathSegment(entry.name)) {
                             Log.w(TAG, "Skipping SAF directory with unsafe name")
                             continue

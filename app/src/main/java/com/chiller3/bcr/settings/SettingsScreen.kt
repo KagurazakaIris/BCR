@@ -57,6 +57,9 @@ import com.chiller3.bcr.library.RecordingsActivity
 import com.chiller3.bcr.output.DaysRetention
 import com.chiller3.bcr.output.Retention
 import com.chiller3.bcr.rule.RecordRulesActivity
+import com.chiller3.bcr.transcription.QwenAsr
+import com.chiller3.bcr.transcription.TinyAsrModels
+import com.chiller3.bcr.transcription.TranscriptionEngine
 import com.chiller3.bcr.transcription.TranscriptionJobService
 import com.chiller3.bcr.transcription.TranscriptionModel
 import com.chiller3.bcr.transcription.TranscriptionTasksActivity
@@ -75,32 +78,34 @@ import kotlinx.coroutines.delay
 private const val TAG = "SettingsScreen"
 
 private data class TranscriptionUiState(
+    val engine: TranscriptionEngine,
+    val language: String?,
     val supported: Boolean,
     val ready: Boolean,
     val downloading: Boolean,
     val progress: Int?,
 )
 
-private fun readTranscriptionState(context: Context): TranscriptionUiState {
-    if (!TranscriptionModel.isSupported(context)) {
-        return TranscriptionUiState(
-            supported = false,
-            ready = false,
-            downloading = false,
-            progress = null,
-        )
-    }
+private data class TranscriptionDownloadPrompt(
+    val engine: TranscriptionEngine,
+    val language: String?,
+    val enableOnConfirm: Boolean,
+)
 
-    val ready = TranscriptionModel.isReady(context)
-    val downloading = !ready && TranscriptionModel.downloadId(context) != null
-    val progress = if (downloading) {
-        TranscriptionModel.downloadProgress(context)?.coerceIn(0, 100)
-    } else {
-        null
-    }
+private fun readTranscriptionState(context: Context): TranscriptionUiState {
+    val selected = TranscriptionModel.selected(context)
+    val supported = TranscriptionModel.isSupported(context, selected.engine)
+    val ready = supported && TranscriptionModel.isReady(context, selected.engine, selected.language)
+    val active = TranscriptionModel.activeDownload(context)
+    val downloading = !ready && active != null &&
+        active.engine == selected.engine &&
+        active.key == TranscriptionModel.downloadKey(selected.engine, selected.language)
+    val progress = if (downloading) active.progress.coerceIn(0, 100) else null
 
     return TranscriptionUiState(
-        supported = true,
+        engine = selected.engine,
+        language = selected.language,
+        supported = supported,
         ready = ready,
         downloading = downloading,
         progress = progress,
@@ -130,7 +135,9 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val transcriptionEnabled = remember(reloadPrefs) { prefs.transcriptionEnabled }
 
     var transcriptionState by remember { mutableStateOf(readTranscriptionState(context)) }
-    var showTranscriptionConsent by rememberSaveable { mutableStateOf(false) }
+    var showTranscriptionConsent by remember { mutableStateOf<TranscriptionDownloadPrompt?>(null) }
+    var showModelDialog by rememberSaveable { mutableStateOf(false) }
+    var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var transcriptionResumed by remember {
@@ -153,14 +160,85 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     }
 
     fun refreshTranscription() {
-        if (transcriptionState.supported) {
-            TranscriptionModel.refresh(context)
-        }
+        TranscriptionModel.refresh(context)
         transcriptionState = readTranscriptionState(context)
     }
 
-    LaunchedEffect(transcriptionResumed, transcriptionEnabled, transcriptionState.downloading) {
-        if (transcriptionResumed && transcriptionState.supported) {
+    fun openModelPage(engine: TranscriptionEngine) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, TranscriptionModel.modelsPage(engine).toUri()))
+        } catch (_: ActivityNotFoundException) {
+            viewModel.addAlert(SettingsAlert.BrowserNotFound)
+        }
+    }
+
+    fun cancelDownloadForDifferentTarget(engine: TranscriptionEngine, language: String?) {
+        val active = TranscriptionModel.activeDownload(context) ?: return
+        if (active.engine != engine || active.key != TranscriptionModel.downloadKey(engine, language)) {
+            try {
+                TranscriptionModel.cancelDownload(context)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to cancel transcription model download", e)
+            }
+        }
+    }
+
+    fun maybePromptDownload(
+        engine: TranscriptionEngine,
+        language: String?,
+        enableOnConfirm: Boolean,
+    ) {
+        if (!TranscriptionModel.isSupported(context, engine)) return
+        if (TranscriptionModel.isReady(context, engine, language)) return
+        if (TranscriptionModel.isDownloading(context, engine, language)) return
+        showTranscriptionConsent = TranscriptionDownloadPrompt(engine, language, enableOnConfirm)
+    }
+
+    fun selectEngine(engine: TranscriptionEngine) {
+        showModelDialog = false
+        if (prefs.transcriptionEngine == engine) return
+        val language = when (engine) {
+            TranscriptionEngine.QWEN -> prefs.qwenLanguage?.takeIf { it in QwenAsr.KNOWN_LANGUAGES }
+            TranscriptionEngine.TINYASR -> TinyAsrModels.normalizeLanguage(prefs.tinyAsrLanguage)
+                ?: TinyAsrModels.defaultLanguage()
+        }
+        cancelDownloadForDifferentTarget(engine, language)
+        prefs.transcriptionEngine = engine
+        reloadPrefs++
+        refreshTranscription()
+        if (engine == TranscriptionEngine.TINYASR || prefs.transcriptionEnabled) {
+            maybePromptDownload(engine, language, enableOnConfirm = false)
+        }
+    }
+
+    fun selectLanguage(language: String?) {
+        showLanguageDialog = false
+        when (prefs.transcriptionEngine) {
+            TranscriptionEngine.QWEN -> {
+                prefs.qwenLanguage = language
+                reloadPrefs++
+                refreshTranscription()
+            }
+            TranscriptionEngine.TINYASR -> {
+                val code = TinyAsrModels.normalizeLanguage(language) ?: return
+                if (prefs.tinyAsrLanguage == code) return
+                cancelDownloadForDifferentTarget(TranscriptionEngine.TINYASR, code)
+                prefs.tinyAsrLanguage = code
+                reloadPrefs++
+                refreshTranscription()
+                maybePromptDownload(TranscriptionEngine.TINYASR, code, enableOnConfirm = false)
+            }
+        }
+    }
+
+    LaunchedEffect(
+        transcriptionResumed,
+        transcriptionEnabled,
+        transcriptionState.downloading,
+        transcriptionState.engine,
+        transcriptionState.language,
+    ) {
+        if (transcriptionResumed) {
             refreshTranscription()
             while (transcriptionState.downloading) {
                 delay(500)
@@ -236,6 +314,8 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             forceDirectBoot = forceDirectBoot,
             transcriptionEnabled = transcriptionEnabled,
             transcriptionState = transcriptionState,
+            onTranscriptionModel = { showModelDialog = true },
+            onTranscriptionLanguage = { showLanguageDialog = true },
             onRecordings = { context.startActivity(Intent(context, RecordingsActivity::class.java)) },
             onTranscriptionTasks = {
                 context.startActivity(Intent(context, TranscriptionTasksActivity::class.java))
@@ -305,7 +385,11 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                             WebDavQueue(context).schedule()
                             reloadPrefs++
                         } else {
-                            showTranscriptionConsent = true
+                            showTranscriptionConsent = TranscriptionDownloadPrompt(
+                                transcriptionState.engine,
+                                transcriptionState.language,
+                                enableOnConfirm = true,
+                            )
                         }
                     }
                 } else {
@@ -323,8 +407,9 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 }
             },
             onTranscriptionRetry = {
+                val selected = TranscriptionModel.selected(context)
                 try {
-                    TranscriptionModel.download(context)
+                    TranscriptionModel.download(context, selected.engine, selected.language)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to start transcription model download", e)
                     viewModel.addAlert(SettingsAlert.TranscriptionDownloadFailed(e.toString()))
@@ -352,31 +437,56 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
         }
     }
 
-    if (showTranscriptionConsent) {
+    if (showModelDialog) {
+        TranscriptionModelDialog(
+            current = transcriptionState.engine,
+            qwenSupported = TranscriptionModel.isSupported(context, TranscriptionEngine.QWEN),
+            tinyAsrSupported = TranscriptionModel.isSupported(context, TranscriptionEngine.TINYASR),
+            onSelect = ::selectEngine,
+            onDismiss = { showModelDialog = false },
+        )
+    }
+
+    if (showLanguageDialog) {
+        when (transcriptionState.engine) {
+            TranscriptionEngine.QWEN -> QwenLanguageDialog(
+                current = transcriptionState.language,
+                onSelect = ::selectLanguage,
+                onDismiss = { showLanguageDialog = false },
+            )
+            TranscriptionEngine.TINYASR -> TinyAsrLanguageDialog(
+                current = transcriptionState.language ?: TinyAsrModels.defaultLanguage(),
+                onSelect = { selectLanguage(it) },
+                onDismiss = { showLanguageDialog = false },
+            )
+        }
+    }
+
+    showTranscriptionConsent?.let { prompt ->
         TranscriptionConsentDialog(
-            onModelPage = {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, TranscriptionModel.MODELS_PAGE.toUri()))
-                } catch (_: ActivityNotFoundException) {
-                    viewModel.addAlert(SettingsAlert.BrowserNotFound)
-                }
-            },
+            engine = prompt.engine,
+            language = prompt.language,
+            onModelPage = { openModelPage(prompt.engine) },
             onConfirm = {
-                showTranscriptionConsent = false
-                prefs.transcriptionEnabled = true
-                reloadPrefs++
+                showTranscriptionConsent = null
+                if (prompt.enableOnConfirm) {
+                    prefs.transcriptionEnabled = true
+                    reloadPrefs++
+                }
                 try {
-                    TranscriptionModel.download(context)
+                    TranscriptionModel.download(context, prompt.engine, prompt.language)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to start transcription model download", e)
-                    prefs.transcriptionEnabled = false
-                    reloadPrefs++
+                    if (prompt.enableOnConfirm) {
+                        prefs.transcriptionEnabled = false
+                        reloadPrefs++
+                    }
                     viewModel.addAlert(SettingsAlert.TranscriptionDownloadFailed(e.toString()))
                 }
                 refreshTranscription()
             },
             onDismiss = {
-                showTranscriptionConsent = false
+                showTranscriptionConsent = null
             },
         )
     }
@@ -409,6 +519,8 @@ private fun SettingsContent(
     onShowLauncherIconChange: (Boolean) -> Unit,
     onDebugModeChange: (Boolean) -> Unit,
     onSourceRepoOpen: () -> Unit,
+    onTranscriptionModel: () -> Unit,
+    onTranscriptionLanguage: () -> Unit,
     onTranscriptionChange: (Boolean) -> Unit,
     onTranscriptionRetry: () -> Unit,
     onForceDirectBootChange: (Boolean) -> Unit,
@@ -562,17 +674,62 @@ private fun SettingsContent(
             SwitchPreference(
                 checked = transcriptionEnabled,
                 onCheckedChange = onTranscriptionChange,
-                shapes = if (transcriptionFailed) {
-                    BetterSegmentedShapes.top()
-                } else {
-                    BetterSegmentedShapes.single()
-                },
+                shapes = BetterSegmentedShapes.top(),
                 enabled = transcriptionState.supported,
                 title = { Text(text = stringResource(R.string.pref_transcription_name)) },
                 summary = {
                     TranscriptionSummary(
                         state = transcriptionState,
                         enabled = transcriptionEnabled,
+                    )
+                },
+                modifier = Modifier.animateItem(),
+            )
+        }
+
+        item(key = "transcription_model") {
+            Preference(
+                onClick = onTranscriptionModel,
+                shapes = BetterSegmentedShapes.middle(),
+                title = { Text(text = stringResource(R.string.pref_transcription_model_name)) },
+                summary = {
+                    Text(
+                        text = when (transcriptionState.engine) {
+                            TranscriptionEngine.QWEN ->
+                                stringResource(R.string.transcription_model_name_qwen) +
+                                    " · " +
+                                    stringResource(R.string.pref_transcription_model_qwen_desc)
+                            TranscriptionEngine.TINYASR ->
+                                stringResource(R.string.transcription_model_name_tinyasr) +
+                                    " · " +
+                                    stringResource(R.string.pref_transcription_model_tinyasr_desc)
+                        },
+                    )
+                },
+                modifier = Modifier.animateItem(),
+            )
+        }
+
+        item(key = "transcription_language") {
+            Preference(
+                onClick = onTranscriptionLanguage,
+                shapes = if (transcriptionFailed) {
+                    BetterSegmentedShapes.middle()
+                } else {
+                    BetterSegmentedShapes.bottom()
+                },
+                title = { Text(text = stringResource(R.string.pref_transcription_language_name)) },
+                summary = {
+                    val language = transcriptionState.language
+                    Text(
+                        text = when (transcriptionState.engine) {
+                            TranscriptionEngine.QWEN -> language?.let {
+                                QwenAsr.displayName(it)
+                            } ?: stringResource(R.string.transcription_language_auto)
+                            TranscriptionEngine.TINYASR -> TinyAsrModels.displayName(
+                                language ?: TinyAsrModels.defaultLanguage(),
+                            )
+                        },
                     )
                 },
                 modifier = Modifier.animateItem(),
@@ -673,31 +830,62 @@ private fun TranscriptionSummary(
     state: TranscriptionUiState,
     enabled: Boolean,
 ) {
+    val context = LocalContext.current
+    val downloadSize = remember(context, state.engine, state.language) {
+        Formatter.formatShortFileSize(
+            context,
+            TranscriptionModel.downloadSizeBytes(state.engine, state.language),
+        )
+    }
+    val languageName = when (state.engine) {
+        TranscriptionEngine.QWEN -> state.language?.let { QwenAsr.displayName(it) }
+            ?: stringResource(R.string.transcription_language_auto)
+        TranscriptionEngine.TINYASR -> TinyAsrModels.displayName(
+            state.language ?: TinyAsrModels.defaultLanguage(),
+        )
+    }
+
     when {
         !state.supported -> {
             Text(text = stringResource(R.string.pref_transcription_unsupported))
         }
         state.ready -> {
-            Text(text = stringResource(R.string.pref_transcription_desc_ready))
-        }
-        !enabled -> {
-            val context = LocalContext.current
-            val downloadSize = remember(context) {
-                Formatter.formatShortFileSize(context, TranscriptionModel.DOWNLOAD_SIZE_BYTES)
-            }
-            Text(text = stringResource(R.string.pref_transcription_desc_download, downloadSize))
+            Text(
+                text = when (state.engine) {
+                    TranscriptionEngine.QWEN ->
+                        stringResource(R.string.pref_transcription_desc_ready)
+                    TranscriptionEngine.TINYASR -> stringResource(
+                        R.string.pref_transcription_desc_ready_tinyasr,
+                        languageName,
+                    )
+                },
+            )
         }
         state.downloading -> {
             val progress = state.progress
             Column {
                 Text(
                     text = if (progress != null) {
-                        stringResource(
-                            R.string.pref_transcription_downloading_progress,
-                            progress,
-                        )
+                        when (state.engine) {
+                            TranscriptionEngine.QWEN -> stringResource(
+                                R.string.pref_transcription_downloading_progress,
+                                progress,
+                            )
+                            TranscriptionEngine.TINYASR -> stringResource(
+                                R.string.pref_transcription_downloading_progress_tinyasr,
+                                languageName,
+                                progress,
+                            )
+                        }
                     } else {
-                        stringResource(R.string.pref_transcription_downloading)
+                        when (state.engine) {
+                            TranscriptionEngine.QWEN ->
+                                stringResource(R.string.pref_transcription_downloading)
+                            TranscriptionEngine.TINYASR -> stringResource(
+                                R.string.pref_transcription_downloading_tinyasr,
+                                languageName,
+                            )
+                        }
                     },
                 )
                 if (progress != null) {
@@ -711,6 +899,21 @@ private fun TranscriptionSummary(
                     )
                 }
             }
+        }
+        !enabled -> {
+            Text(
+                text = when (state.engine) {
+                    TranscriptionEngine.QWEN -> stringResource(
+                        R.string.pref_transcription_desc_download,
+                        downloadSize,
+                    )
+                    TranscriptionEngine.TINYASR -> stringResource(
+                        R.string.pref_transcription_desc_download_tinyasr,
+                        languageName,
+                        downloadSize,
+                    )
+                },
+            )
         }
         else -> {
             Text(text = stringResource(R.string.pref_transcription_failed))
@@ -811,6 +1014,8 @@ private fun PreviewSettingsScreen() {
                 forceDirectBoot = false,
                 transcriptionEnabled = true,
                 transcriptionState = TranscriptionUiState(
+                    engine = TranscriptionEngine.QWEN,
+                    language = null,
                     supported = true,
                     ready = false,
                     downloading = true,
@@ -828,6 +1033,8 @@ private fun PreviewSettingsScreen() {
                 onShowLauncherIconChange = {},
                 onDebugModeChange = {},
                 onSourceRepoOpen = {},
+                onTranscriptionModel = {},
+                onTranscriptionLanguage = {},
                 onTranscriptionChange = {},
                 onTranscriptionRetry = {},
                 onForceDirectBootChange = {},
