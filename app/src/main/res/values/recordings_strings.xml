@@ -5,6 +5,11 @@
 <resources>
     <string name="recordings_title">Recordings</string>
     <string name="recordings_empty">No recordings</string>
+    <string name="recordings_search">Search recordings</string>
+    <string name="recordings_search_clear">Clear search</string>
+    <string name="recordings_search_no_results">No matching recordings</string>
+    <string name="recordings_transcription_tasks">Tasks</string>
+    <string name="recordings_view_progress">View progress</string>
     <string name="recordings_load_failed">Could not load recordings</string>
     <string name="recordings_refresh_failed">Could not refresh recordings</string>
     <string name="recordings_retry">Retry</string>

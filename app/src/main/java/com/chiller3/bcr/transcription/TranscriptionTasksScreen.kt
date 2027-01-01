@@ -197,6 +197,7 @@ private fun TaskPreference(
         },
         summary = {
             Column {
+                val progress = computeTaskProgress(task, now)
                 val status = taskStatusText(task.status)
                 val kind = if (task.kind == TaskKind.LOCAL) {
                     stringResource(R.string.transcription_tasks_kind_local)
@@ -232,7 +233,24 @@ private fun TaskPreference(
                 }
 
                 if (task.isActive) {
-                    val fraction = taskProgressFraction(task)
+                    val progressText = taskProgressText(task, progress)
+                    if (progressText != null) {
+                        Text(
+                            text = progressText,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    val audioText = taskAudioText(progress)
+                    if (audioText != null) {
+                        Text(
+                            text = audioText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    val fraction = progress.fraction
                     if (fraction != null) {
                         LinearProgressIndicator(
                             progress = { fraction },
@@ -248,7 +266,7 @@ private fun TaskPreference(
                         )
                     }
                     Text(
-                        text = taskUpdatedText(task.updatedAt, now),
+                        text = taskMetaText(item, task, progress, now),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
@@ -313,8 +331,6 @@ private fun taskStageText(task: TranscriptionTask): String? {
     }
 
     val detail = when {
-        task.status == TaskStatus.QUEUED && task.chunksDone != null && task.chunksDone > 0 ->
-            stringResource(R.string.transcription_tasks_detail_saved_chunks, task.chunksDone)
         task.stage == TaskStage.TRANSCRIBING && task.chunkIndex != null -> {
             val total = task.chunksTotal
             if (total != null && total > 0) {
@@ -325,18 +341,6 @@ private fun taskStageText(task: TranscriptionTask): String? {
                 )
             } else {
                 stringResource(R.string.transcription_tasks_detail_chunk, task.chunkIndex)
-            }
-        }
-        task.stage == TaskStage.DECODING_AUDIO && task.chunksDone != null -> {
-            val total = task.chunksTotal
-            if (total != null && total > 0) {
-                stringResource(
-                    R.string.transcription_tasks_detail_chunks_of,
-                    task.chunksDone,
-                    total,
-                )
-            } else {
-                stringResource(R.string.transcription_tasks_detail_chunks, task.chunksDone)
             }
         }
         task.stage == TaskStage.UPLOADING && task.fileIndex != null &&
@@ -356,18 +360,76 @@ private fun taskStageText(task: TranscriptionTask): String? {
     }
 }
 
-private fun taskProgressFraction(task: TranscriptionTask): Float? {
-    if (!task.isActive) return null
-    if (task.stage == TaskStage.UPLOADING && task.fileIndex != null &&
-        task.fileCount != null && task.fileCount > 0
-    ) {
-        val done = (task.fileIndex - 1).coerceIn(0, task.fileCount)
-        return done.toFloat() / task.fileCount
+@Composable
+private fun taskProgressText(task: TranscriptionTask, progress: TaskProgress): String? {
+    val parts = ArrayList<String>()
+    val percent = progress.percent
+    if (percent != null) {
+        parts.add(stringResource(R.string.transcription_tasks_detail_percent, percent))
     }
-    val total = task.chunksTotal ?: return null
-    if (total <= 0) return null
-    val done = task.chunksDone ?: return null
-    return done.coerceIn(0, total).toFloat() / total
+    val done = progress.chunksDone
+    val total = progress.chunksTotal
+    if (done != null) {
+        parts.add(
+            when {
+                total != null -> stringResource(
+                    R.string.transcription_tasks_detail_chunks_of,
+                    done,
+                    total,
+                )
+                task.status == TaskStatus.QUEUED -> stringResource(
+                    R.string.transcription_tasks_detail_saved_chunks,
+                    done,
+                )
+                else -> stringResource(R.string.transcription_tasks_detail_chunks, done)
+            }
+        )
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+@Composable
+private fun taskAudioText(progress: TaskProgress): String? {
+    val processed = progress.processedDurationMs ?: return null
+    val total = progress.totalDurationMs
+    return if (total != null) {
+        stringResource(
+            R.string.transcription_tasks_detail_audio_of,
+            formatDurationMs(processed),
+            formatDurationMs(total),
+        )
+    } else {
+        stringResource(
+            R.string.transcription_tasks_detail_audio,
+            formatDurationMs(processed),
+        )
+    }
+}
+
+@Composable
+private fun taskMetaText(
+    item: TaskItem,
+    task: TranscriptionTask,
+    progress: TaskProgress,
+    now: Long,
+): String {
+    val elapsed = progress.elapsedMs
+    if (task.status == TaskStatus.RUNNING && elapsed != null) {
+        return stringResource(
+            R.string.transcription_tasks_detail_elapsed,
+            formatDurationMs(elapsed),
+        )
+    }
+    val queuePosition = item.queuePosition
+    val queueTotal = item.queueTotal
+    if (task.status == TaskStatus.QUEUED && queuePosition != null && queueTotal != null) {
+        return stringResource(
+            R.string.transcription_tasks_detail_queue,
+            queuePosition,
+            queueTotal,
+        )
+    }
+    return taskUpdatedText(task.updatedAt, now)
 }
 
 @Composable

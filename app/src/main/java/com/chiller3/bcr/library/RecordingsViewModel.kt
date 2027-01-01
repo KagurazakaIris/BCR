@@ -36,11 +36,15 @@ internal data class RecordingDetails(
 
 internal data class RecordingsListState(
     val recordings: List<LibraryRecording> = emptyList(),
+    val query: String = "",
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val hasLoaded: Boolean = false,
     val loadFailed: Boolean = false,
 )
+
+internal val RecordingsListState.visibleRecordings: List<LibraryRecording>
+    get() = filterRecordingsBySearch(recordings, query)
 
 internal data class RecordingsAlert(
     val id: Long,
@@ -121,7 +125,7 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
                     )
                 }
                 syncSelectedWithList(recordings)
-                syncSelectionWithList(recordings)
+                syncSelectionWithVisible()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -140,12 +144,19 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    private fun syncSelectionWithList(recordings: List<LibraryRecording>) {
-        val availableUris = recordings.mapTo(HashSet()) { it.uri.toString() }
+    private fun syncSelectionWithVisible() {
+        val availableUris = _listState.value.visibleRecordings
+            .mapTo(HashSet()) { it.uri.toString() }
         _selectedUris.update { selected -> selected.intersect(availableUris) }
         if (_isSelectionMode.value && availableUris.isEmpty()) {
             _isSelectionMode.value = false
         }
+    }
+
+    fun setSearchQuery(query: String) {
+        if (_listState.value.query == query) return
+        _listState.update { it.copy(query = query) }
+        syncSelectionWithVisible()
     }
 
     private fun syncSelectedWithList(recordings: List<LibraryRecording>) {
@@ -181,7 +192,7 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
     }
 
     fun enterSelectionMode() {
-        if (_listState.value.recordings.isEmpty() || _isChanging.value) return
+        if (_listState.value.visibleRecordings.isEmpty() || _isChanging.value) return
         _isSelectionMode.value = true
     }
 
@@ -193,6 +204,7 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
     fun toggleSelection(recording: LibraryRecording) {
         if (_isChanging.value) return
         val key = recording.uri.toString()
+        if (_listState.value.visibleRecordings.none { it.uri.toString() == key }) return
         _selectedUris.update { selected ->
             if (key in selected) selected - key else selected + key
         }
@@ -200,9 +212,11 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
 
     fun toggleSelectAll() {
         if (_isChanging.value) return
-        val allUris = _listState.value.recordings.mapTo(HashSet()) { it.uri.toString() }
+        val visibleUris = _listState.value.visibleRecordings
+            .mapTo(HashSet()) { it.uri.toString() }
+        if (visibleUris.isEmpty()) return
         _selectedUris.update { selected ->
-            if (allUris.isNotEmpty() && selected.containsAll(allUris)) emptySet() else allUris
+            if (selected.containsAll(visibleUris)) emptySet() else visibleUris
         }
     }
 
@@ -213,7 +227,8 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
     fun transcribeSelected() {
         val selected = _selectedUris.value
         if (selected.isEmpty()) return
-        val recordings = _listState.value.recordings.filter { it.uri.toString() in selected }
+        val recordings = _listState.value.visibleRecordings
+            .filter { it.uri.toString() in selected }
         if (recordings.isEmpty()) return
         transcribe(recordings, fromSelection = true)
     }
