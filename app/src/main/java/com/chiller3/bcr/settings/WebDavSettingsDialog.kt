@@ -4,10 +4,13 @@ package com.chiller3.bcr.settings
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -15,13 +18,18 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,8 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -95,11 +102,27 @@ internal fun WebDavSettingsDialog(
     val sameDestination = directory.orEmpty() == initialAddress && username == initialUsername
     val busy = saving || testing
     var testResult by remember { mutableStateOf<WebDavTestResult?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val result = testResult?.takeIf {
+        it.input.directory == directory && it.input.username == username &&
+                it.input.password == password
+    }
+    if (result != null && !testing) {
+        val message = result.error?.let { webDavTestErrorText(it) }
+            ?: stringResource(R.string.webdav_test_success)
+        LaunchedEffect(result, message) {
+            snackbarHostState.showSnackbar(
+                message = message,
+                withDismissAction = true,
+                duration = if (result.error == null) SnackbarDuration.Short else SnackbarDuration.Long,
+            )
+        }
+    }
 
     AlertDialog(
         title = { Text(text = stringResource(R.string.pref_webdav_name)) },
         text = {
-            Column(modifier = Modifier.verticalScroll(state = rememberScrollState())) {
+            WebDavDialogBody(snackbarHostState) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -159,57 +182,49 @@ internal fun WebDavSettingsDialog(
                     singleLine = true,
                 )
 
-                OutlinedButton(
-                    onClick = {
-                        val testDirectory = directory ?: return@OutlinedButton
-                        val input = WebDavTestInput(testDirectory, username, password)
-                        testing = true
-                        testResult = null
-                        scope.launch {
-                            try {
-                                testResult = withContext(Dispatchers.IO) {
-                                    try {
-                                        WebDavClient(
-                                            directory = URI.create(input.directory),
-                                            username = input.username,
-                                            password = input.password,
-                                            connect = { it.openConnection() as HttpURLConnection },
-                                            checkActive = { ensureActive() },
-                                        ).testUpload()
-                                        WebDavTestResult(input)
-                                    } catch (e: IOException) {
-                                        WebDavTestResult(input, e)
-                                    }
-                                }
-                            } finally {
-                                testing = false
-                            }
-                        }
-                    },
-                    enabled = !busy && directory != null && !usernameError,
+                Row(
                     modifier = Modifier.padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = stringResource(R.string.webdav_test_upload))
-                }
-                val result = testResult?.takeIf {
-                    it.input.directory == directory && it.input.username == username &&
-                            it.input.password == password
-                }
-                if (testing || result != null) {
-                    val error = result?.error
-                    Text(
-                        text = when {
-                            testing -> stringResource(R.string.webdav_test_running)
-                            error == null -> stringResource(R.string.webdav_test_success)
-                            else -> webDavTestErrorText(error)
+                    OutlinedButton(
+                        onClick = {
+                            val testDirectory = directory ?: return@OutlinedButton
+                            val input = WebDavTestInput(testDirectory, username, password)
+                            testing = true
+                            testResult = null
+                            scope.launch {
+                                try {
+                                    testResult = withContext(Dispatchers.IO) {
+                                        try {
+                                            WebDavClient(
+                                                directory = URI.create(input.directory),
+                                                username = input.username,
+                                                password = input.password,
+                                                connect = { it.openConnection() as HttpURLConnection },
+                                                checkActive = { ensureActive() },
+                                            ).testUpload()
+                                            WebDavTestResult(input)
+                                        } catch (e: IOException) {
+                                            WebDavTestResult(input, e)
+                                        }
+                                    }
+                                } finally {
+                                    testing = false
+                                }
+                            }
                         },
-                        color = if (error == null) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
+                        enabled = !busy && directory != null && !usernameError,
+                    ) {
+                        Text(text = stringResource(R.string.webdav_test_upload))
+                    }
+                    if (testing) {
+                        val running = stringResource(R.string.webdav_test_running)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp).semantics { contentDescription = running },
+                            strokeWidth = 2.dp,
+                        )
+                    }
                 }
 
                 if (sameDestination) {
@@ -251,6 +266,22 @@ internal fun WebDavSettingsDialog(
             dismissOnClickOutside = false,
         ),
     )
+}
+
+@Composable
+private fun WebDavDialogBody(
+    snackbarHostState: SnackbarHostState,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(state = rememberScrollState()),
+            content = content,
+        )
+        Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.TopCenter) {
+            SnackbarHost(hostState = snackbarHostState)
+        }
+    }
 }
 
 @Composable
