@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -30,14 +31,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.chiller3.bcr.R
 import com.chiller3.bcr.webdav.WebDavClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.URI
+import javax.net.ssl.SSLException
 
 internal data class WebDavStatus(
     val pending: Int = 0,
@@ -60,6 +70,7 @@ internal fun WebDavSettingsDialog(
 ) {
     var enabled by rememberSaveable { mutableStateOf(initialEnabled) }
     var saving by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val addressState = rememberTextFieldState(initialText = initialAddress)
     val usernameState = rememberTextFieldState(initialText = initialUsername)
@@ -77,6 +88,9 @@ internal fun WebDavSettingsDialog(
     val addressError = validateAddress(address, enabled)
     val errorMessage = addressError?.let { stringResource(it.messageRes) }
     val usernameError = ':' in username || (username.isEmpty() && password.isNotEmpty())
+    val sameDestination = directory.orEmpty() == initialAddress && username == initialUsername
+    val busy = saving || testing
+    var testResult by remember(directory, username, password) { mutableStateOf<Result<Unit>?>(null) }
 
     AlertDialog(
         title = { Text(text = stringResource(R.string.pref_webdav_name)) },
@@ -94,7 +108,7 @@ internal fun WebDavSettingsDialog(
                     Switch(
                         checked = enabled,
                         onCheckedChange = { enabled = it },
-                        enabled = !saving,
+                        enabled = !busy,
                     )
                 }
 
@@ -102,7 +116,7 @@ internal fun WebDavSettingsDialog(
                     state = addressState,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     label = { Text(text = stringResource(R.string.webdav_address_label)) },
-                    enabled = !saving,
+                    enabled = !busy,
                     isError = addressError != null,
                     supportingText = {
                         errorMessage?.let { Text(text = it) }
@@ -118,7 +132,7 @@ internal fun WebDavSettingsDialog(
                     state = usernameState,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     label = { Text(text = stringResource(R.string.webdav_username_label)) },
-                    enabled = !saving,
+                    enabled = !busy,
                     isError = usernameError,
                     supportingText = {
                         if (usernameError) Text(text = stringResource(R.string.webdav_error_username))
@@ -135,46 +149,69 @@ internal fun WebDavSettingsDialog(
                     onValueChange = { password = it },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     label = { Text(text = stringResource(R.string.webdav_password_label)) },
-                    enabled = !saving,
+                    enabled = !busy,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true,
                 )
 
-                Text(
-                    text = stringResource(R.string.webdav_status_pending, status.pending),
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-                Text(text = stringResource(R.string.webdav_status_blocked, status.blocked))
-                Text(
-                    text = stringResource(
-                        R.string.webdav_status_other_destination,
-                        status.otherDestination,
-                    ),
-                )
-                status.error?.let { error ->
+                OutlinedButton(
+                    onClick = {
+                        val testDirectory = directory ?: return@OutlinedButton
+                        testing = true
+                        testResult = null
+                        scope.launch {
+                            try {
+                                testResult = withContext(Dispatchers.IO) {
+                                    try {
+                                        WebDavClient(
+                                            directory = URI.create(testDirectory),
+                                            username = username,
+                                            password = password,
+                                            connect = { it.openConnection() as HttpURLConnection },
+                                            checkActive = { ensureActive() },
+                                        ).testUpload()
+                                        Result.success(Unit)
+                                    } catch (e: IOException) {
+                                        Result.failure(e)
+                                    }
+                                }
+                            } finally {
+                                testing = false
+                            }
+                        }
+                    },
+                    enabled = !busy && directory != null && !usernameError,
+                    modifier = Modifier.padding(top = 8.dp),
+                ) {
+                    Text(text = stringResource(R.string.webdav_test_upload))
+                }
+                val result = testResult
+                if (testing || result != null) {
+                    val error = result?.exceptionOrNull()
                     Text(
-                        text = webDavErrorText(error),
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 4.dp),
+                        text = when {
+                            testing -> stringResource(R.string.webdav_test_running)
+                            error == null -> stringResource(R.string.webdav_test_success)
+                            else -> webDavTestErrorText(error)
+                        },
+                        color = if (error == null) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
-                status.blockedFile?.let { filename ->
-                    SelectionContainer {
-                        Text(text = filename, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(
-                        onClick = onRetry,
-                        enabled = !saving && initialEnabled && status.pending > 0,
-                    ) {
-                        Text(text = stringResource(R.string.webdav_retry))
-                    }
+                if (sameDestination) {
+                    val canRetry = enabled && initialEnabled &&
+                            password == initialPassword && status.pending > 0
+                    WebDavQueueStatus(
+                        status = status,
+                        onRetry = onRetry.takeIf { canRetry },
+                        busy = busy,
+                    )
                 }
             }
         },
@@ -191,7 +228,7 @@ internal fun WebDavSettingsDialog(
                         }
                     }
                 },
-                enabled = !saving && addressError == null && !usernameError,
+                enabled = !busy && addressError == null && !usernameError,
             ) {
                 Text(text = stringResource(android.R.string.ok))
             }
@@ -206,6 +243,64 @@ internal fun WebDavSettingsDialog(
             dismissOnClickOutside = false,
         ),
     )
+}
+
+@Composable
+private fun WebDavQueueStatus(status: WebDavStatus, onRetry: (() -> Unit)?, busy: Boolean) {
+    Text(
+        text = stringResource(R.string.webdav_status_pending, status.pending),
+        modifier = Modifier.padding(top = 16.dp),
+    )
+    if (status.blocked > 0) {
+        Text(text = stringResource(R.string.webdav_status_failed, status.blocked))
+    }
+    if (status.otherDestination > 0) {
+        Text(text = stringResource(R.string.webdav_status_previous_destination, status.otherDestination))
+    }
+    status.error?.let { error ->
+        Text(
+            text = webDavErrorText(error),
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+    status.blockedFile?.let { filename ->
+        SelectionContainer {
+            Text(
+                text = stringResource(R.string.webdav_status_failed_file, filename),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+    if (onRetry != null) {
+        TextButton(onClick = onRetry, enabled = !busy) {
+            Text(text = stringResource(R.string.webdav_retry))
+        }
+    }
+}
+
+@Composable
+private fun webDavTestErrorText(error: Throwable): String {
+    if (error is WebDavClient.TestCleanupFailure) {
+        val message = if (error.verified) {
+            R.string.webdav_test_verified_cleanup_failed
+        } else {
+            R.string.webdav_test_cleanup_failed
+        }
+        return stringResource(message, error.filename)
+    }
+
+    val reason = when (error) {
+        is WebDavClient.VerificationFailure -> stringResource(R.string.webdav_status_error_verification)
+        is SSLException -> stringResource(R.string.webdav_status_error_tls)
+        is WebDavClient.HttpFailure -> when (error.status) {
+            401 -> stringResource(R.string.webdav_test_auth_failed)
+            403 -> stringResource(R.string.webdav_test_access_denied)
+            else -> stringResource(R.string.webdav_status_error_http, error.status.toString())
+        }
+        else -> stringResource(R.string.webdav_test_network_failed)
+    }
+    return stringResource(R.string.webdav_test_failed, reason)
 }
 
 private enum class AddressError(@StringRes val messageRes: Int) {

@@ -5,11 +5,13 @@ package com.chiller3.bcr.webdav
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.UUID
 
 internal class WebDavClient(
     private val directory: URI,
@@ -30,8 +32,7 @@ internal class WebDavClient(
      */
     fun archive(file: File, remoteName: String, mimeType: String) {
         require(remoteName.isNotEmpty() && '/' !in remoteName && remoteName !in listOf(".", ".."))
-        val path = URI(null, null, "/$remoteName", null).toASCIIString().drop(1)
-        val target = URI.create(directory.toASCIIString() + path).toURL()
+        val target = target(remoteName)
         val size = file.length()
         val hash = file.inputStream().use { digest(it, size) }
             ?: throw IOException("Local file size changed")
@@ -39,38 +40,80 @@ internal class WebDavClient(
             return
         }
 
-        request(target, "PUT") { connection ->
-            connection.doOutput = true
-            connection.setRequestProperty("If-None-Match", "*")
-            connection.setRequestProperty("Content-Type", mimeType)
-            connection.setFixedLengthStreamingMode(size)
-            try {
-                connection.outputStream.use { output ->
-                    file.inputStream().use { input ->
-                        val buffer = ByteArray(BUFFER_SIZE)
-                        while (true) {
-                            checkActive()
-                            val count = input.read(buffer)
-                            if (count == -1) break
-                            output.write(buffer, 0, count)
-                        }
-                    }
+        val status = put(target, size, mimeType) { output ->
+            file.inputStream().use { input ->
+                val buffer = ByteArray(BUFFER_SIZE)
+                while (true) {
+                    checkActive()
+                    val count = input.read(buffer)
+                    if (count == -1) break
+                    output.write(buffer, 0, count)
                 }
-            } catch (e: IOException) {
-                // A server can reject a conditional PUT before it accepts the request body.
-                val status = runCatching { connection.responseCode }.getOrDefault(-1)
-                if (status !in 300..599) throw e
             }
-            val status = connection.responseCode
-            if (status !in 200..299 && status != HttpURLConnection.HTTP_PRECON_FAILED) {
-                throw HttpFailure(status)
-            }
+        }
+        if (status !in 200..299 && status != HttpURLConnection.HTTP_PRECON_FAILED) {
+            throw HttpFailure(status)
         }
 
         if (!verify(target, size, hash)) {
             throw IOException("Uploaded file is not readable yet")
         }
     }
+
+    fun testUpload() {
+        val name = "bcr-webdav-test-${UUID.randomUUID()}.txt"
+        val target = target(name)
+        val payload = "BCR WebDAV upload test: $name\n".toByteArray()
+        val size = payload.size.toLong()
+        val hash = MessageDigest.getInstance("SHA-256").digest(payload)
+        if (verify(target, size, hash)) throw VerificationFailure()
+        val status = put(target, size, "text/plain") { it.write(payload) }
+        if (status !in 200..299) throw HttpFailure(status)
+
+        var verified = false
+        try {
+            if (!verify(target, size, hash)) throw VerificationFailure()
+            verified = true
+        } finally {
+            // Only remove a test file whose creation the server acknowledged.
+            try {
+                request(target, "DELETE", checkCancellation = false) { connection ->
+                    val deleteStatus = connection.responseCode
+                    if (deleteStatus !in 200..299 && deleteStatus != HttpURLConnection.HTTP_NOT_FOUND) {
+                        throw HttpFailure(deleteStatus)
+                    }
+                }
+            } catch (e: IOException) {
+                throw TestCleanupFailure(name, verified, e)
+            }
+        }
+    }
+
+    private fun target(remoteName: String): URL {
+        val path = URI(null, null, "/$remoteName", null).toASCIIString().drop(1)
+        return URI.create(directory.toASCIIString() + path).toURL()
+    }
+
+    private fun put(
+        target: URL,
+        size: Long,
+        mimeType: String,
+        write: (OutputStream) -> Unit,
+    ): Int =
+        request(target, "PUT") { connection ->
+            connection.doOutput = true
+            connection.setRequestProperty("If-None-Match", "*")
+            connection.setRequestProperty("Content-Type", mimeType)
+            connection.setFixedLengthStreamingMode(size)
+            try {
+                connection.outputStream.use(write)
+            } catch (e: IOException) {
+                // A server can reject a conditional PUT before it accepts the request body.
+                val status = runCatching { connection.responseCode }.getOrDefault(-1)
+                if (status !in 300..599) throw e
+            }
+            connection.responseCode
+        }
 
     private fun verify(target: URL, size: Long, hash: ByteArray): Boolean =
         request(target, "GET") { connection ->
@@ -107,8 +150,13 @@ internal class WebDavClient(
         return if (remaining == 0L) hash.digest() else null
     }
 
-    private inline fun <T> request(url: URL, method: String, block: (HttpURLConnection) -> T): T {
-        checkActive()
+    private inline fun <T> request(
+        url: URL,
+        method: String,
+        checkCancellation: Boolean = true,
+        block: (HttpURLConnection) -> T,
+    ): T {
+        if (checkCancellation) checkActive()
         val connection = connect(url)
         try {
             connection.requestMethod = method
@@ -131,6 +179,12 @@ internal class WebDavClient(
     }
 
     class VerificationFailure : IOException("The remote file does not match the local file")
+
+    class TestCleanupFailure(
+        val filename: String,
+        val verified: Boolean,
+        cause: IOException,
+    ) : IOException(cause)
 
     companion object {
         private const val BUFFER_SIZE = 64 * 1024

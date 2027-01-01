@@ -122,6 +122,98 @@ class WebDavClientTest {
         "Basic " + Base64.getEncoder().encodeToString("$username:$password".toByteArray())
 
     @Test
+    fun testManualUploadVerifiesAndRemovesOnlyItsTestFile() {
+        val stored = AtomicReference<ByteArray?>(null)
+
+        Fixture { request ->
+            when (request.method) {
+                "GET" -> stored.get()?.let { Response(200, it) } ?: Response(404)
+                "PUT" -> {
+                    stored.set(request.body)
+                    Response(201)
+                }
+                "DELETE" -> {
+                    stored.set(null)
+                    Response(204)
+                }
+                else -> Response(405)
+            }
+        }.use { fixture ->
+            newClient(fixture).testUpload()
+
+            val requests = fixture.requests
+            assertEquals(listOf("GET", "PUT", "GET", "DELETE"), requests.map { it.method })
+            val path = requests.first().path
+            assertTrue(path.startsWith("/dav/bcr-webdav-test-") && path.endsWith(".txt"))
+            val auth = basicAuth("alice", "s3cr3t")
+            assertTrue(requests.all { it.path == path && it.header("Authorization") == auth })
+            assertEquals("*", requests[1].header("If-None-Match"))
+            assertTrue(requests[1].body.isNotEmpty())
+            assertNull(stored.get())
+        }
+    }
+
+    @Test
+    fun testManualUploadDoesNotRemoveAFileItDidNotCreate() {
+        Fixture { request ->
+            when (request.method) {
+                "GET" -> Response(404)
+                "PUT" -> Response(412)
+                else -> Response(405)
+            }
+        }.use { fixture ->
+            val failure = assertThrows(WebDavClient.HttpFailure::class.java) {
+                newClient(fixture).testUpload()
+            }
+            assertEquals(412, failure.status)
+            assertEquals(listOf("GET", "PUT"), fixture.requests.map { it.method })
+        }
+    }
+
+    @Test
+    fun testManualUploadStillCleansUpAfterVerificationFails() {
+        val uploaded = AtomicReference(false)
+        Fixture { request ->
+            when (request.method) {
+                "GET" -> if (uploaded.get()) Response(200, byteArrayOf(0)) else Response(404)
+                "PUT" -> {
+                    uploaded.set(true)
+                    Response(201)
+                }
+                "DELETE" -> Response(204)
+                else -> Response(405)
+            }
+        }.use { fixture ->
+            assertThrows(WebDavClient.VerificationFailure::class.java) {
+                newClient(fixture).testUpload()
+            }
+            assertEquals(listOf("GET", "PUT", "GET", "DELETE"), fixture.requests.map { it.method })
+        }
+    }
+
+    @Test
+    fun testManualUploadReportsVerifiedFileWhenCleanupIsDenied() {
+        val stored = AtomicReference<ByteArray?>(null)
+        Fixture { request ->
+            when (request.method) {
+                "GET" -> stored.get()?.let { Response(200, it) } ?: Response(404)
+                "PUT" -> {
+                    stored.set(request.body)
+                    Response(201)
+                }
+                "DELETE" -> Response(403)
+                else -> Response(405)
+            }
+        }.use { fixture ->
+            val failure = assertThrows(WebDavClient.TestCleanupFailure::class.java) {
+                newClient(fixture).testUpload()
+            }
+            assertTrue(failure.verified)
+            assertEquals(fixture.requests.last().path.substringAfterLast('/'), failure.filename)
+        }
+    }
+
+    @Test
     fun testUploadUsesOnlyGetPutOnFinalUrlAndVerifiesContent() {
         val payload = ByteArray(150_000) { (it * 31 % 251).toByte() }
         val file = tempFile(payload)
