@@ -57,6 +57,10 @@ internal data class WebDavStatus(
     val blockedFile: String? = null,
 )
 
+private data class WebDavTestInput(val directory: String, val username: String, val password: String)
+
+private data class WebDavTestResult(val input: WebDavTestInput, val error: IOException? = null)
+
 @Composable
 internal fun WebDavSettingsDialog(
     initialEnabled: Boolean,
@@ -90,7 +94,7 @@ internal fun WebDavSettingsDialog(
     val usernameError = ':' in username || (username.isEmpty() && password.isNotEmpty())
     val sameDestination = directory.orEmpty() == initialAddress && username == initialUsername
     val busy = saving || testing
-    var testResult by remember(directory, username, password) { mutableStateOf<Result<Unit>?>(null) }
+    var testResult by remember { mutableStateOf<WebDavTestResult?>(null) }
 
     AlertDialog(
         title = { Text(text = stringResource(R.string.pref_webdav_name)) },
@@ -158,6 +162,7 @@ internal fun WebDavSettingsDialog(
                 OutlinedButton(
                     onClick = {
                         val testDirectory = directory ?: return@OutlinedButton
+                        val input = WebDavTestInput(testDirectory, username, password)
                         testing = true
                         testResult = null
                         scope.launch {
@@ -165,15 +170,15 @@ internal fun WebDavSettingsDialog(
                                 testResult = withContext(Dispatchers.IO) {
                                     try {
                                         WebDavClient(
-                                            directory = URI.create(testDirectory),
-                                            username = username,
-                                            password = password,
+                                            directory = URI.create(input.directory),
+                                            username = input.username,
+                                            password = input.password,
                                             connect = { it.openConnection() as HttpURLConnection },
                                             checkActive = { ensureActive() },
                                         ).testUpload()
-                                        Result.success(Unit)
+                                        WebDavTestResult(input)
                                     } catch (e: IOException) {
-                                        Result.failure(e)
+                                        WebDavTestResult(input, e)
                                     }
                                 }
                             } finally {
@@ -186,9 +191,12 @@ internal fun WebDavSettingsDialog(
                 ) {
                     Text(text = stringResource(R.string.webdav_test_upload))
                 }
-                val result = testResult
+                val result = testResult?.takeIf {
+                    it.input.directory == directory && it.input.username == username &&
+                            it.input.password == password
+                }
                 if (testing || result != null) {
-                    val error = result?.exceptionOrNull()
+                    val error = result?.error
                     Text(
                         text = when {
                             testing -> stringResource(R.string.webdav_test_running)
