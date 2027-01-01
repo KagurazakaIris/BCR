@@ -262,7 +262,7 @@ internal fun RecordingsScreen(
                     TextButton(
                         onClick = viewModel::toggleSelectAll,
                         enabled = !isChanging && !isTranscribing && !listState.isSearching &&
-                            visibleRecordings.isNotEmpty(),
+                            !listState.isRefreshing && visibleRecordings.isNotEmpty(),
                     ) {
                         Text(
                             text = stringResource(
@@ -277,7 +277,7 @@ internal fun RecordingsScreen(
                     TextButton(
                         onClick = viewModel::transcribeSelected,
                         enabled = !isChanging && !isTranscribing && !listState.isSearching &&
-                            selectedUris.isNotEmpty(),
+                            !listState.isRefreshing && selectedUris.isNotEmpty(),
                     ) {
                         Text(
                             text = stringResource(
@@ -302,7 +302,8 @@ internal fun RecordingsScreen(
                     if (visibleRecordings.isNotEmpty()) {
                         TextButton(
                             onClick = viewModel::enterSelectionMode,
-                            enabled = !isChanging && !isTranscribing && !listState.isSearching,
+                            enabled = !isChanging && !isTranscribing && !listState.isSearching &&
+                                !listState.isRefreshing,
                         ) {
                             Text(text = stringResource(R.string.recordings_select))
                         }
@@ -389,7 +390,8 @@ internal fun RecordingsScreen(
                 state = listState,
                 selectionMode = isSelectionMode,
                 selectedUris = selectedUris,
-                enabled = !isChanging && !isTranscribing && !listState.isSearching,
+                enabled = !isChanging && !isTranscribing && !listState.isSearching &&
+                    !listState.isRefreshing,
                 onOpen = viewModel::openRecording,
                 onToggleSelection = viewModel::toggleSelection,
                 onEnterSelection = viewModel::enterSelectionMode,
@@ -479,6 +481,13 @@ private fun RecordingsListContent(
                     CenteredMessage(message = stringResource(R.string.recordings_empty))
                 }
                 state.isSearching && visibleRecordings.isEmpty() -> {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter),
+                    )
+                }
+                visibleRecordings.isEmpty() && state.isRefreshing -> {
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()

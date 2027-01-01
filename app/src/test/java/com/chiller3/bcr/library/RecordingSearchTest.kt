@@ -77,14 +77,25 @@ class RecordingSearchTest {
     }
 
     @Test
+    fun handlesFinalSigmaAndSharpSCaseFolding() {
+        assertTrue(matchesRecordingSearch(null, "ΟΣ", "οσ"))
+        assertTrue(matchesRecordingSearch(null, "οσ", "ΟΣ"))
+        assertTrue(matchesRecordingSearch(null, "ς", "σ"))
+        assertTrue(matchesRecordingSearch(null, "ΣΟΦΙΑ", "σοφια"))
+        assertTrue(matchesRecordingSearch(null, "Straße", "STRASSE"))
+        assertTrue(matchesRecordingSearch(null, "GROẞE", "grosse"))
+    }
+
+    @Test
     fun streamMatcherFindsKeywordsAcrossBufferBoundaries() {
         val tokens = parseRecordingSearchQuery("keyword alpha").tokens.map { it.text }
         val matcher = TranscriptSearchMatcher(tokens)
         assertFalse(matcher.feed("prefix key"))
         assertFalse(matcher.feed("word and al"))
-        assertTrue(matcher.feed("pha suffix"))
-        assertTrue(matcher.isComplete)
+        assertFalse(matcher.feed("pha suffix"))
+        assertFalse(matcher.isComplete)
         assertTrue(matcher.finish())
+        assertTrue(matcher.isComplete)
     }
 
     @Test
@@ -108,15 +119,83 @@ class RecordingSearchTest {
             }
             offset += count
         }
+        if (!matched) matched = matcher.finish()
         assertTrue(matched)
     }
 
     @Test
-    fun streamMatcherNormalizesUnicodeAcrossBuffers() {
-        val tokens = parseRecordingSearchQuery("が CAFE").tokens.map { it.text }
-        val matcher = TranscriptSearchMatcher(tokens)
-        assertFalse(matcher.feed("xxx か"))
-        assertFalse(matcher.feed("\u3099 yyy caf"))
-        assertTrue(matcher.feed("e"))
+    fun streamMatcherDoesNotMatchMutableNormalizationTail() {
+        val kana = TranscriptSearchMatcher(listOf("か"))
+        assertFalse(kana.feed("か"))
+        assertFalse(kana.feed("\u3099"))
+        assertFalse(kana.finish())
+
+        val voiced = TranscriptSearchMatcher(listOf("が"))
+        assertFalse(voiced.feed("か"))
+        assertFalse(voiced.feed("\u3099"))
+        assertTrue(voiced.finish())
+
+        val accented = TranscriptSearchMatcher(listOf("cafe"))
+        assertFalse(accented.feed("caf"))
+        assertFalse(accented.feed("e\u0301"))
+        assertFalse(accented.finish())
+    }
+
+    @Test
+    fun streamMatcherMatchesWholeTextForAnyChunking() {
+        val cases = listOf(
+            "か\u3099" to "か",
+            "か\u3099" to "が",
+            "café" to "cafe",
+            "cafe\u0301" to "café",
+            "ΟΣ" to "οσ",
+            "Straße" to "STRASSE",
+            "Alpha beta gamma" to "beta alpha",
+            "Alpha beta gamma" to "beta delta",
+        )
+        val chunkSizes = listOf(1, 2, 3, 4, 5, 7, 16, 64, 1024)
+        for ((text, query) in cases) {
+            val expected = matchesRecordingSearch(null, text, query)
+            for (size in chunkSizes) {
+                assertEquals(
+                    "query=$query size=$size",
+                    expected,
+                    streamSearchChunked(text, query, size),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun streamMatcherFindsTokenBeforeTrailingGuardAfterLongText() {
+        val text = "x".repeat(1200) + "prefix caf" + "e" + "y".repeat(1200)
+        val expected = matchesRecordingSearch(null, text, "cafe")
+        assertTrue(expected)
+        val matcher = TranscriptSearchMatcher(listOf("cafe"))
+        var matched = false
+        var offset = 0
+        while (offset < text.length) {
+            val end = minOf(offset + 128, text.length)
+            if (matcher.feed(text.substring(offset, end))) {
+                matched = true
+                break
+            }
+            offset = end
+        }
+        if (!matched) matched = matcher.finish()
+        assertTrue(matched)
+    }
+
+    private fun streamSearchChunked(text: String, query: String, chunkSize: Int): Boolean {
+        val matcher = TranscriptSearchMatcher(
+            parseRecordingSearchQuery(query).tokens.map { it.text }
+        )
+        var offset = 0
+        while (offset < text.length) {
+            val end = minOf(offset + chunkSize, text.length)
+            if (matcher.feed(text.substring(offset, end))) return true
+            offset = end
+        }
+        return matcher.finish()
     }
 }

@@ -35,8 +35,11 @@ internal data class RecordingSearchQuery(
 
 internal class TranscriptSearchMatcher(tokens: List<String>) {
     private val remaining = tokens.distinct().toMutableList()
-    private val tailLimit = maxOf(64, (remaining.maxOfOrNull { it.length } ?: 0) * 8 + 32)
-    private val tail = StringBuilder()
+    private val rawTailLimit = maxOf(
+        MIN_RAW_TAIL_CHARS,
+        (remaining.maxOfOrNull { it.length } ?: 0) * 8 + 512,
+    )
+    private val rawTail = StringBuilder()
 
     val isComplete: Boolean
         get() = remaining.isEmpty()
@@ -45,19 +48,21 @@ internal class TranscriptSearchMatcher(tokens: List<String>) {
         if (remaining.isEmpty()) return true
         if (chunk.isEmpty()) return false
 
-        val combined = if (tail.isEmpty()) chunk else tail.toString() + chunk
+        val combined = if (rawTail.isEmpty()) chunk else rawTail.toString() + chunk
         val normalized = normalizeSearchText(combined)
-        remaining.removeAll { normalized.contains(it) }
-        if (remaining.isEmpty()) {
-            tail.setLength(0)
-            return true
+        val stableLength = (normalized.length - NORMALIZED_TAIL_GUARD).coerceAtLeast(0)
+        if (stableLength > 0) {
+            val stable = normalized.substring(0, stableLength)
+            remaining.removeAll { stable.contains(it) }
+            if (remaining.isEmpty()) {
+                rawTail.setLength(0)
+                return true
+            }
         }
 
-        tail.append(chunk)
-        val overflow = tail.length - tailLimit
-        if (overflow > 0) {
-            tail.delete(0, overflow)
-        }
+        val keepFrom = (combined.length - rawTailLimit).coerceAtLeast(0)
+        rawTail.setLength(0)
+        rawTail.append(combined, keepFrom, combined.length)
         return false
     }
 
@@ -66,7 +71,17 @@ internal class TranscriptSearchMatcher(tokens: List<String>) {
         return feed(String(buffer, offset, length))
     }
 
-    fun finish(): Boolean = remaining.isEmpty()
+    fun finish(): Boolean {
+        if (remaining.isEmpty()) return true
+        val normalizedTail = normalizeSearchText(rawTail.toString())
+        remaining.removeAll { normalizedTail.contains(it) }
+        return remaining.isEmpty()
+    }
+
+    companion object {
+        private const val MIN_RAW_TAIL_CHARS = 1024
+        private const val NORMALIZED_TAIL_GUARD = 256
+    }
 }
 
 internal fun parseRecordingSearchQuery(query: String): RecordingSearchQuery {
@@ -152,7 +167,22 @@ private fun phoneDigitsOnly(phoneNumber: String?): String? {
 
 private fun normalizeSearchText(input: String): String {
     if (input.isEmpty()) return ""
-    return Normalizer.normalize(input, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+    val lower = Normalizer.normalize(input, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+    if (lower.indexOf('\u03C2') < 0 && lower.indexOf('\u00DF') < 0) {
+        return lower
+    }
+    val folded = StringBuilder(lower.length + 4)
+    var index = 0
+    while (index < lower.length) {
+        val codePoint = lower.codePointAt(index)
+        index += Character.charCount(codePoint)
+        when (codePoint) {
+            '\u03C2'.code -> folded.append('\u03C3')
+            '\u00DF'.code -> folded.append("ss")
+            else -> folded.appendCodePoint(codePoint)
+        }
+    }
+    return folded.toString()
 }
 
 private fun isWhitespace(codePoint: Int): Boolean =
