@@ -122,6 +122,49 @@ internal object RecordingsIcons {
         }.build()
     }
 
+    val Search: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "search",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = SolidColor(Color.Black),
+                fillAlpha = 1f,
+                stroke = null,
+                strokeAlpha = 1f,
+                strokeLineWidth = 1f,
+                strokeLineCap = StrokeCap.Butt,
+                strokeLineJoin = StrokeJoin.Bevel,
+                strokeLineMiter = 1f,
+                pathFillType = PathFillType.NonZero,
+            ) {
+                moveTo(15.5f, 14f)
+                horizontalLineToRelative(-0.79f)
+                lineToRelative(-0.28f, -0.27f)
+                curveToRelative(0.98f, -1.14f, 1.57f, -2.62f, 1.57f, -4.23f)
+                curveToRelative(0f, -3.59f, -2.91f, -6.5f, -6.5f, -6.5f)
+                reflectiveCurveToRelative(-6.5f, 2.91f, -6.5f, 6.5f)
+                reflectiveCurveToRelative(2.91f, 6.5f, 6.5f, 6.5f)
+                curveToRelative(1.61f, 0f, 3.09f, -0.59f, 4.23f, -1.57f)
+                lineToRelative(0.27f, 0.28f)
+                verticalLineToRelative(0.79f)
+                lineToRelative(5f, 4.99f)
+                lineToRelative(1.49f, -1.49f)
+                lineToRelative(-4.99f, -5f)
+                close()
+                moveTo(9.5f, 14f)
+                curveTo(7.01f, 14f, 5f, 11.99f, 5f, 9.5f)
+                reflectiveCurveTo(7.01f, 5f, 9.5f, 5f)
+                reflectiveCurveTo(14f, 7.01f, 14f, 9.5f)
+                reflectiveCurveTo(11.99f, 14f, 9.5f, 14f)
+                close()
+            }
+        }.build()
+    }
+
     val Refresh: ImageVector by lazy {
         ImageVector.Builder(
             name = "refresh",

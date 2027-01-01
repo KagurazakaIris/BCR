@@ -251,23 +251,48 @@ class TranscriptionJobService : JobService() {
                 uri = uri,
                 cancelled = stopped,
                 onProgress = { decoded, total ->
-                    totalChunks = RecordingPcm.chunkCount(total)
+                    val knownChunks = RecordingPcm.chunkCount(total)
+                    if (knownChunks != null) {
+                        totalChunks = knownChunks
+                    }
                     val now = System.currentTimeMillis()
-                    if (now - lastDecodeUpdate >= PROGRESS_UPDATE_INTERVAL_MS ||
-                        lastDecodeUpdate == 0L
+                    val isFinal = total != null && total > 0L && decoded >= total
+                    if (lastDecodeUpdate == 0L || isFinal ||
+                        now - lastDecodeUpdate >= PROGRESS_UPDATE_INTERVAL_MS
                     ) {
                         lastDecodeUpdate = now
                         updateTask(taskId) { current ->
-                            current.copy(
-                                status = TaskStatus.RUNNING,
-                                stage = TaskStage.DECODING_AUDIO,
-                                errorCode = null,
-                                decodedSamples = decoded,
-                                totalSamples = total,
-                                chunksTotal = totalChunks ?: current.chunksTotal,
-                                chunkIndex = null,
-                                updatedAt = now,
-                            )
+                            val nextTotalSamples = total ?: current.totalSamples
+                            val nextChunksTotal = knownChunks ?: current.chunksTotal
+                            val nextDecoded = maxOf(current.decodedSamples ?: 0L, decoded)
+                                .let { value ->
+                                    if (nextTotalSamples != null && nextTotalSamples > 0L) {
+                                        value.coerceIn(0L, nextTotalSamples)
+                                    } else {
+                                        value.coerceAtLeast(0L)
+                                    }
+                                }
+                            if (current.status == TaskStatus.RUNNING &&
+                                current.stage == TaskStage.DECODING_AUDIO &&
+                                current.errorCode == null &&
+                                current.chunkIndex == null &&
+                                current.decodedSamples == nextDecoded &&
+                                current.totalSamples == nextTotalSamples &&
+                                current.chunksTotal == nextChunksTotal
+                            ) {
+                                current
+                            } else {
+                                current.copy(
+                                    status = TaskStatus.RUNNING,
+                                    stage = TaskStage.DECODING_AUDIO,
+                                    errorCode = null,
+                                    decodedSamples = nextDecoded,
+                                    totalSamples = nextTotalSamples,
+                                    chunksTotal = nextChunksTotal,
+                                    chunkIndex = null,
+                                    updatedAt = now,
+                                )
+                            }
                         }
                     }
                 },
@@ -477,7 +502,7 @@ class TranscriptionJobService : JobService() {
         private const val TAG = "TranscriptionJob"
         private const val WEBDAV_IMMEDIATE = -1
         private const val WEBDAV_RECOVERY = -2
-        private const val PROGRESS_UPDATE_INTERVAL_MS = 500L
+        private const val PROGRESS_UPDATE_INTERVAL_MS = 1_000L
         // Keep only one native inference context alive, including across JobService restarts.
         private val executor = Executors.newSingleThreadExecutor()
         private val queueExecutor = Executors.newSingleThreadScheduledExecutor()

@@ -29,6 +29,11 @@
     <string name="transcription_tasks_detail_chunks">Completed chunks: %1$d</string>
     <string name="transcription_tasks_detail_file_of">File %1$d of %2$d</string>
     <string name="transcription_tasks_detail_saved_chunks">Saved chunks: %1$d</string>
+    <string name="transcription_tasks_detail_percent">Transcription %1$d%%</string>
+    <string name="transcription_tasks_detail_audio_of">Decoded audio %1$s / %2$s</string>
+    <string name="transcription_tasks_detail_audio">Decoded audio %1$s</string>
+    <string name="transcription_tasks_detail_elapsed">Running for %1$s</string>
+    <string name="transcription_tasks_detail_queue">Waiting queue %1$d / %2$d</string>
     <string name="transcription_tasks_updated_now">Updated just now</string>
     <string name="transcription_tasks_updated_seconds">Updated %1$d s ago</string>
     <string name="transcription_tasks_updated_minutes">Updated %1$d min ago</string>

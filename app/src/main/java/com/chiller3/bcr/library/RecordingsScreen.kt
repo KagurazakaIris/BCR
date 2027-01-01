@@ -77,6 +77,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.chiller3.bcr.R
 import com.chiller3.bcr.RecorderProvider
 import com.chiller3.bcr.settings.SettingsActivity
+import com.chiller3.bcr.transcription.TranscriptionTasksActivity
 import com.chiller3.bcr.ui.AppScreen
 import com.chiller3.bcr.ui.Preference
 import com.chiller3.bcr.ui.PreferenceCategory
@@ -107,6 +108,9 @@ internal fun RecordingsScreen(
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedUris by viewModel.selectedUris.collectAsStateWithLifecycle()
     val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
+    val visibleRecordings = remember(listState.recordings, listState.query) {
+        listState.visibleRecordings
+    }
 
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -148,18 +152,28 @@ internal fun RecordingsScreen(
             }
             val isUnavailable = alert.kind == RecordingsAlert.Kind.TRANSCRIPTION_RESULT &&
                 alert.unavailable
+            val canViewProgress = alert.kind == RecordingsAlert.Kind.TRANSCRIPTION_RESULT &&
+                !alert.unavailable && alert.queued > 0
+            val actionLabel = when {
+                isUnavailable -> resources.getString(R.string.recordings_open_settings)
+                canViewProgress -> resources.getString(R.string.recordings_view_progress)
+                else -> null
+            }
             val result = snackbarHostState.showSnackbar(
                 message = message,
-                actionLabel = if (isUnavailable) {
-                    resources.getString(R.string.recordings_open_settings)
-                } else {
-                    null
-                },
+                actionLabel = actionLabel,
                 withDismissAction = true,
             )
             viewModel.acknowledgeAlert(alert.id)
-            if (isUnavailable && result == SnackbarResult.ActionPerformed) {
-                context.startActivity(Intent(context, SettingsActivity::class.java))
+            if (result == SnackbarResult.ActionPerformed) {
+                when {
+                    isUnavailable -> context.startActivity(
+                        Intent(context, SettingsActivity::class.java)
+                    )
+                    canViewProgress -> context.startActivity(
+                        Intent(context, TranscriptionTasksActivity::class.java)
+                    )
+                }
             }
         }
     }
@@ -188,9 +202,9 @@ internal fun RecordingsScreen(
     val detailsMetadataInfo = remember(details?.recording?.callInfo) {
         details?.recording?.callInfo?.toDisplayInfo()
     }
-    val listAllSelected = listState.recordings.isNotEmpty() &&
-        selectedUris.size == listState.recordings.size &&
-        listState.recordings.all { it.uri.toString() in selectedUris }
+    val listAllSelected = visibleRecordings.isNotEmpty() &&
+        selectedUris.size == visibleRecordings.size &&
+        visibleRecordings.all { it.uri.toString() in selectedUris }
 
     fun shareRecording(recording: LibraryRecording) {
         try {
@@ -249,7 +263,7 @@ internal fun RecordingsScreen(
                 if (isSelectionMode) {
                     TextButton(
                         onClick = viewModel::toggleSelectAll,
-                        enabled = !isChanging && !isTranscribing && listState.recordings.isNotEmpty(),
+                        enabled = !isChanging && !isTranscribing && visibleRecordings.isNotEmpty(),
                     ) {
                         Text(
                             text = stringResource(
@@ -276,7 +290,16 @@ internal fun RecordingsScreen(
                         )
                     }
                 } else {
-                    if (listState.recordings.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            context.startActivity(
+                                Intent(context, TranscriptionTasksActivity::class.java)
+                            )
+                        },
+                    ) {
+                        Text(text = stringResource(R.string.recordings_transcription_tasks))
+                    }
+                    if (visibleRecordings.isNotEmpty()) {
                         TextButton(
                             onClick = viewModel::enterSelectionMode,
                             enabled = !isChanging && !isTranscribing,
@@ -371,6 +394,7 @@ internal fun RecordingsScreen(
                 onToggleSelection = viewModel::toggleSelection,
                 onEnterSelection = viewModel::enterSelectionMode,
                 onRetry = viewModel::refresh,
+                onQueryChange = viewModel::setSearchQuery,
                 contentPadding = params.contentPadding,
             )
         } else {
@@ -419,126 +443,185 @@ private fun RecordingsListContent(
     onToggleSelection: (LibraryRecording) -> Unit,
     onEnterSelection: () -> Unit,
     onRetry: () -> Unit,
+    onQueryChange: (String) -> Unit,
     contentPadding: PaddingValues = PaddingValues(),
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val selectLabel = stringResource(R.string.recordings_select)
+    val visibleRecordings = remember(state.recordings, state.query) {
+        state.visibleRecordings
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        when {
-            state.isLoading && state.recordings.isEmpty() -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (state.recordings.isNotEmpty() || state.query.isNotEmpty()) {
+            RecordingsSearchField(
+                query = state.query,
+                onQueryChange = onQueryChange,
+            )
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                state.isLoading && state.recordings.isEmpty() -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
                 }
-            }
-            state.loadFailed && state.recordings.isEmpty() -> {
-                CenteredMessage(
-                    message = stringResource(R.string.recordings_load_failed),
-                    actionLabel = stringResource(R.string.recordings_retry),
-                    onAction = onRetry,
-                )
-            }
-            state.recordings.isEmpty() -> {
-                CenteredMessage(message = stringResource(R.string.recordings_empty))
-            }
-            else -> {
-                PreferenceColumn(contentPadding = contentPadding) {
-                    itemsIndexed(
-                        items = state.recordings,
-                        key = { _, recording -> recording.uri.toString() },
-                    ) { index, recording ->
-                        val displayInfo = remember(
-                            recording.uri,
-                            recording.callInfo,
-                            recording.lastModified,
-                            recording.size,
-                            resources,
-                            context,
-                        ) {
-                            recordingListDisplay(
-                                recording = recording,
-                                context = context,
-                                resources = resources,
-                            )
-                        }
-                        val isSelected = recording.uri.toString() in selectedUris
-                        val rowTitle = displayInfo.title
-                        val rowSummary = displayInfo.summary
+                state.loadFailed && state.recordings.isEmpty() -> {
+                    CenteredMessage(
+                        message = stringResource(R.string.recordings_load_failed),
+                        actionLabel = stringResource(R.string.recordings_retry),
+                        onAction = onRetry,
+                    )
+                }
+                state.recordings.isEmpty() -> {
+                    CenteredMessage(message = stringResource(R.string.recordings_empty))
+                }
+                visibleRecordings.isEmpty() -> {
+                    CenteredMessage(message = stringResource(R.string.recordings_search_no_results))
+                }
+                else -> {
+                    PreferenceColumn(contentPadding = contentPadding) {
+                        itemsIndexed(
+                            items = visibleRecordings,
+                            key = { _, recording -> recording.uri.toString() },
+                        ) { index, recording ->
+                            val displayInfo = remember(
+                                recording.uri,
+                                recording.callInfo,
+                                recording.lastModified,
+                                recording.size,
+                                resources,
+                                context,
+                            ) {
+                                recordingListDisplay(
+                                    recording = recording,
+                                    context = context,
+                                    resources = resources,
+                                )
+                            }
+                            val isSelected = recording.uri.toString() in selectedUris
+                            val rowTitle = displayInfo.title
+                            val rowSummary = displayInfo.summary
 
-                        Preference(
-                            onClick = {
-                                if (selectionMode) {
-                                    onToggleSelection(recording)
-                                } else {
-                                    onOpen(recording)
-                                }
-                            },
-                            shapes = betterSegmentedShapes(
-                                index = index,
-                                count = state.recordings.size,
-                            ),
-                            enabled = enabled,
-                            onLongClick = if (selectionMode) {
-                                null
-                            } else {
-                                {
-                                    onEnterSelection()
-                                    onToggleSelection(recording)
-                                }
-                            },
-                            onLongClickLabel = selectLabel,
-                            modifier = if (selectionMode) {
-                                Modifier.semantics { role = Role.Checkbox }
-                            } else {
-                                Modifier
-                            },
-                            title = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
+                            Preference(
+                                onClick = {
                                     if (selectionMode) {
-                                        Checkbox(
-                                            checked = isSelected,
-                                            onCheckedChange = null,
-                                            enabled = enabled,
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
+                                        onToggleSelection(recording)
+                                    } else {
+                                        onOpen(recording)
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = rowTitle,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (rowSummary.isNotEmpty()) {
+                                },
+                                shapes = betterSegmentedShapes(
+                                    index = index,
+                                    count = visibleRecordings.size,
+                                ),
+                                enabled = enabled,
+                                onLongClick = if (selectionMode) {
+                                    null
+                                } else {
+                                    {
+                                        onEnterSelection()
+                                        onToggleSelection(recording)
+                                    }
+                                },
+                                onLongClickLabel = selectLabel,
+                                modifier = if (selectionMode) {
+                                    Modifier.semantics { role = Role.Checkbox }
+                                } else {
+                                    Modifier
+                                },
+                                title = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        if (selectionMode) {
+                                            Checkbox(
+                                                checked = isSelected,
+                                                onCheckedChange = null,
+                                                enabled = enabled,
+                                            )
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = rowSummary,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                text = rowTitle,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            if (rowSummary.isNotEmpty()) {
+                                                Text(
+                                                    text = rowSummary,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                            },
+                                },
+                            )
+                        }
+                    }
+                    if (state.isRefreshing) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter),
                         )
                     }
                 }
-                if (state.isRefreshing) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter),
-                    )
-                }
             }
         }
+    }
+}
+
+@Composable
+private fun RecordingsSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = PreferenceDefaults.HorizontalPadding,
+                vertical = 8.dp,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .widthIn(max = PreferenceDefaults.MaxWidth)
+                .fillMaxWidth(),
+            singleLine = true,
+            label = { Text(text = stringResource(R.string.recordings_search)) },
+            leadingIcon = {
+                Icon(
+                    imageVector = RecordingsIcons.Search,
+                    contentDescription = null,
+                )
+            },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Close,
+                            contentDescription = stringResource(R.string.recordings_search_clear),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+        )
     }
 }
 

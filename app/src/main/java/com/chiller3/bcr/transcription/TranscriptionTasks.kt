@@ -173,6 +173,8 @@ internal data class TaskItem(
     val task: TranscriptionTask,
     val canCancel: Boolean,
     val canRetry: Boolean,
+    val queuePosition: Int? = null,
+    val queueTotal: Int? = null,
 )
 
 internal fun requeueInterruptedLocalTask(
@@ -747,6 +749,11 @@ internal object TranscriptionTasks {
         val history = tasks.values
             .filter { !it.isActive }
             .sortedByDescending { it.finishedAt ?: it.updatedAt }
+        val queuePositions = computeQueuePositions(
+            tasks = tasks.values.toList(),
+            webDavOrder = snapshots.map { webDavTaskId(it.id) },
+            transcriptionEnabled = prefs.transcriptionEnabled,
+        )
 
         return (active + history).map { task ->
             val canRetry = when (task.kind) {
@@ -758,10 +765,13 @@ internal object TranscriptionTasks {
                 TaskKind.WEBDAV -> task.status == TaskStatus.FAILED &&
                     retryableWebDav[task.id] == true
             }
+            val queuePosition = queuePositions[task.id]
             TaskItem(
                 task = task,
                 canCancel = task.kind == TaskKind.LOCAL && task.isActive,
                 canRetry = canRetry,
+                queuePosition = queuePosition?.position,
+                queueTotal = queuePosition?.total,
             )
         }
     }
