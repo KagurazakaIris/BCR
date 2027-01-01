@@ -210,6 +210,7 @@ class WebDavClientTest {
             }
             assertTrue(failure.verified)
             assertEquals(fixture.requests.last().path.substringAfterLast('/'), failure.filename)
+            assertEquals(403, (failure.cause as WebDavClient.HttpFailure).status)
         }
     }
 

@@ -313,7 +313,16 @@ private fun webDavTestErrorText(error: Throwable): String {
         } else {
             R.string.webdav_test_cleanup_failed
         }
-        return stringResource(message, error.filename)
+        val reason = when (val cause = error.cause) {
+            is WebDavClient.HttpFailure -> if (cause.status > 0) {
+                stringResource(R.string.webdav_status_error_http, cause.status.toString())
+            } else {
+                stringResource(R.string.webdav_test_network_failed)
+            }
+            is SSLException -> stringResource(R.string.webdav_status_error_tls)
+            else -> stringResource(R.string.webdav_test_network_failed)
+        }
+        return stringResource(message, error.filename, reason)
     }
 
     val reason = when (error) {

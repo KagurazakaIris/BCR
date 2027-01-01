@@ -341,8 +341,8 @@
     <string name="webdav_test_auth_failed">服务器拒绝了用户名或密码</string>
     <string name="webdav_test_access_denied">服务器拒绝访问该目录</string>
     <string name="webdav_test_network_failed">无法与服务器通信</string>
-    <string name="webdav_test_verified_cleanup_failed">上传校验通过，但未能删除测试文件：%s</string>
-    <string name="webdav_test_cleanup_failed">上传测试失败，且未能删除测试文件：%s</string>
+    <string name="webdav_test_verified_cleanup_failed">上传校验通过。未能删除测试文件 %1$s（%2$s）。</string>
+    <string name="webdav_test_cleanup_failed">上传测试失败。未能删除测试文件 %1$s（%2$s）。</string>
     <string name="webdav_status_pending">待上传：%d</string>
     <string name="webdav_status_failed">其中上传出错：%d</string>
     <string name="webdav_status_failed_file">出错文件：%s</string>
