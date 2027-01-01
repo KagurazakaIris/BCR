@@ -8,6 +8,7 @@ package com.chiller3.bcr
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.chiller3.bcr.transcription.TranscriptionJobService
 import com.chiller3.bcr.webdav.WebDavQueue
 
 class DirectBootMigrationReceiver : BroadcastReceiver() {
@@ -17,6 +18,7 @@ class DirectBootMigrationReceiver : BroadcastReceiver() {
         }
 
         WebDavQueue(context).recoverAfterStartup()
+        TranscriptionJobService.requestLocalQueue(context)
         context.startService(Intent(context, DirectBootMigrationService::class.java))
     }
 }

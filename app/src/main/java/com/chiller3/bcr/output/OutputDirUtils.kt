@@ -5,6 +5,7 @@
 
 package com.chiller3.bcr.output
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -15,11 +16,13 @@ import android.system.OsConstants
 import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
+import androidx.core.net.toFile
 import com.chiller3.bcr.Preferences
 import com.chiller3.bcr.extension.NotEfficientlyMovableException
 import com.chiller3.bcr.extension.createNestedFile
 import com.chiller3.bcr.extension.deleteIfEmptyDirRecursively
 import com.chiller3.bcr.extension.findNestedFile
+import com.chiller3.bcr.extension.findFileFast
 import com.chiller3.bcr.extension.findOrCreateDirectories
 import com.chiller3.bcr.extension.getExtensionFromMimeTypeCompat
 import com.chiller3.bcr.extension.moveToDirectory
@@ -28,6 +31,7 @@ import com.chiller3.bcr.extension.toDocumentFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.nio.file.Files
 
 class OutputDirUtils(private val context: Context, private val redactor: Redactor) {
     private val prefs = Preferences(context)
@@ -284,6 +288,34 @@ class OutputDirUtils(private val context: Context, private val redactor: Redacto
             Log.e(TAG, "Failed to move $redactedSource to $userDir", e)
             throw e
         }
+    }
+
+    /** Move a staged call metadata file next to the actual audio file. */
+    internal fun moveMetadataBeside(source: DocumentFile, audio: DocumentFile): DocumentFile {
+        val parent = audio.parentFile ?: (if (audio.uri.scheme == ContentResolver.SCHEME_FILE) {
+            audio.uri.toFile().parentFile?.let(DocumentFile::fromFile)
+        } else {
+            null
+        }) ?: throw IOException("Could not locate the audio folder")
+        val stem = audio.name?.substringBeforeLast('.') ?: throw IOException("Audio has no name")
+        val name = "$stem.json"
+        if (parent.uri.scheme == ContentResolver.SCHEME_FILE) {
+            val target = File(parent.uri.toFile(), name)
+            if (target != source.uri.toFile()) {
+                Files.move(source.uri.toFile().toPath(), target.toPath())
+            }
+            return DocumentFile.fromFile(target)
+        }
+
+        val existing = parent.findFileFast(name)
+        if (existing != null) throw IOException("Metadata file already exists")
+        val target = createFile(parent, listOf(stem), "application/json")
+        if (target.name != name) {
+            target.delete()
+            throw IOException("Provider changed the metadata filename")
+        }
+        copyAndDelete(source, target)
+        return target
     }
 
     companion object {

@@ -6,6 +6,7 @@ package com.chiller3.bcr.library
 
 import android.content.ClipData
 import android.content.Intent
+import android.content.res.Resources
 import android.text.format.Formatter
 import android.util.Log
 import androidx.activity.compose.BackHandler
@@ -40,7 +41,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +62,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.chiller3.bcr.R
 import com.chiller3.bcr.RecorderProvider
+import com.chiller3.bcr.settings.SettingsActivity
 import com.chiller3.bcr.ui.AppScreen
 import com.chiller3.bcr.ui.Preference
 import com.chiller3.bcr.ui.PreferenceCategory
@@ -83,6 +90,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import kotlin.math.roundToLong
 
 private const val TAG = "RecordingsScreen"
 
@@ -96,6 +104,9 @@ internal fun RecordingsScreen(
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val isChanging by viewModel.isChanging.collectAsStateWithLifecycle()
+    val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
+    val selectedUris by viewModel.selectedUris.collectAsStateWithLifecycle()
+    val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -118,20 +129,38 @@ internal fun RecordingsScreen(
         }
     }
 
-    LaunchedEffect(viewModel, snackbarHostState) {
+    LaunchedEffect(viewModel, snackbarHostState, context) {
         viewModel.alerts.collect { pendingAlerts ->
             val alert = pendingAlerts.firstOrNull() ?: return@collect
-            val message = resources.getString(
-                when (alert.kind) {
-                    RecordingsAlert.Kind.REFRESH_FAILED -> R.string.recordings_refresh_failed
-                    RecordingsAlert.Kind.RENAME_FAILED -> R.string.recordings_rename_failed
-                    RecordingsAlert.Kind.TRANSCRIPTION_PENDING -> R.string.recordings_rename_transcription_pending
-                    RecordingsAlert.Kind.DELETE_FAILED -> R.string.recordings_delete_failed
-                    RecordingsAlert.Kind.PLAYBACK_FAILED -> R.string.recordings_playback_failed
-                }
+            val message = when (alert.kind) {
+                RecordingsAlert.Kind.REFRESH_FAILED ->
+                    resources.getString(R.string.recordings_refresh_failed)
+                RecordingsAlert.Kind.RENAME_FAILED ->
+                    resources.getString(R.string.recordings_rename_failed)
+                RecordingsAlert.Kind.TRANSCRIPTION_PENDING ->
+                    resources.getString(R.string.recordings_rename_transcription_pending)
+                RecordingsAlert.Kind.TRANSCRIPTION_RESULT ->
+                    transcriptionResultMessage(resources, alert)
+                RecordingsAlert.Kind.DELETE_FAILED ->
+                    resources.getString(R.string.recordings_delete_failed)
+                RecordingsAlert.Kind.PLAYBACK_FAILED ->
+                    resources.getString(R.string.recordings_playback_failed)
+            }
+            val isUnavailable = alert.kind == RecordingsAlert.Kind.TRANSCRIPTION_RESULT &&
+                alert.unavailable
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = if (isUnavailable) {
+                    resources.getString(R.string.recordings_open_settings)
+                } else {
+                    null
+                },
+                withDismissAction = true,
             )
-            snackbarHostState.showSnackbar(message = message, withDismissAction = true)
             viewModel.acknowledgeAlert(alert.id)
+            if (isUnavailable && result == SnackbarResult.ActionPerformed) {
+                context.startActivity(Intent(context, SettingsActivity::class.java))
+            }
         }
     }
 
@@ -148,9 +177,20 @@ internal fun RecordingsScreen(
         }
     }
 
-    BackHandler(enabled = details != null) {
-        viewModel.closeRecording()
+    BackHandler(enabled = details != null || isSelectionMode) {
+        if (details != null) {
+            viewModel.closeRecording()
+        } else {
+            viewModel.exitSelectionMode()
+        }
     }
+
+    val detailsMetadataInfo = remember(details?.recording?.callInfo) {
+        details?.recording?.callInfo?.toDisplayInfo()
+    }
+    val listAllSelected = listState.recordings.isNotEmpty() &&
+        selectedUris.size == listState.recordings.size &&
+        listState.recordings.all { it.uri.toString() in selectedUris }
 
     fun shareRecording(recording: LibraryRecording) {
         try {
@@ -178,40 +218,100 @@ internal fun RecordingsScreen(
 
     AppScreen(
         title = {
+            val title = when {
+                details != null -> recordingTitle(
+                    context = context,
+                    info = detailsMetadataInfo,
+                    fallback = details.recording.name,
+                )
+                isSelectionMode -> resources.getString(
+                    R.string.recordings_selected_count,
+                    selectedUris.size,
+                )
+                else -> stringResource(R.string.recordings_title)
+            }
             Text(
-                text = details?.recording?.name ?: stringResource(R.string.recordings_title),
+                text = title,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         },
         onBack = {
-            if (details != null) {
-                viewModel.closeRecording()
-            } else {
-                onBack()
+            when {
+                details != null -> viewModel.closeRecording()
+                isSelectionMode -> viewModel.exitSelectionMode()
+                else -> onBack()
             }
         },
         snackbarHostState = snackbarHostState,
         actions = {
             if (details == null) {
+                if (isSelectionMode) {
+                    TextButton(
+                        onClick = viewModel::toggleSelectAll,
+                        enabled = !isChanging && !isTranscribing && listState.recordings.isNotEmpty(),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (listAllSelected) {
+                                    R.string.recordings_clear_all
+                                } else {
+                                    R.string.recordings_select_all
+                                }
+                            )
+                        )
+                    }
+                    TextButton(
+                        onClick = viewModel::transcribeSelected,
+                        enabled = !isChanging && !isTranscribing && selectedUris.isNotEmpty(),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isTranscribing) {
+                                    R.string.recordings_transcribing
+                                } else {
+                                    R.string.recordings_transcribe
+                                }
+                            )
+                        )
+                    }
+                } else {
+                    if (listState.recordings.isNotEmpty()) {
+                        TextButton(
+                            onClick = viewModel::enterSelectionMode,
+                            enabled = !isChanging && !isTranscribing,
+                        ) {
+                            Text(text = stringResource(R.string.recordings_select))
+                        }
+                    }
+                    IconButton(
+                        onClick = { viewModel.refresh() },
+                        enabled = !isChanging && !listState.isLoading && !listState.isRefreshing,
+                    ) {
+                        Icon(
+                            imageVector = RecordingsIcons.Refresh,
+                            contentDescription = stringResource(R.string.recordings_refresh),
+                        )
+                    }
+                }
+            } else {
+                val recording = details.recording
                 IconButton(
-                    onClick = { viewModel.refresh() },
-                    enabled = !isChanging && !listState.isLoading && !listState.isRefreshing,
+                    onClick = viewModel::refresh,
+                    enabled = !isChanging && !listState.isRefreshing,
                 ) {
                     Icon(
                         imageVector = RecordingsIcons.Refresh,
                         contentDescription = stringResource(R.string.recordings_refresh),
                     )
                 }
-            } else {
-                val recording = details.recording
                 IconButton(onClick = { shareRecording(recording) }, enabled = !isChanging) {
                     Icon(
                         imageVector = RecordingsIcons.Share,
                         contentDescription = stringResource(R.string.recordings_share),
                     )
                 }
-                IconButton(onClick = { showMenu = true }, enabled = !isChanging) {
+                IconButton(onClick = { showMenu = true }, enabled = !isChanging && !isTranscribing) {
                     Icon(
                         imageVector = Icons.MoreVert,
                         contentDescription = stringResource(R.string.recordings_more_actions),
@@ -225,6 +325,24 @@ internal fun RecordingsScreen(
                         focusable = true,
                     ),
                 ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(
+                                    if (isTranscribing) {
+                                        R.string.recordings_transcribing
+                                    } else {
+                                        R.string.recordings_transcribe_recording
+                                    }
+                                )
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            viewModel.transcribeRecording(recording)
+                        },
+                        enabled = !isChanging && !isTranscribing,
+                    )
                     DropdownMenuItem(
                         text = { Text(text = stringResource(R.string.recordings_rename)) },
                         onClick = {
@@ -246,7 +364,12 @@ internal fun RecordingsScreen(
         if (details == null) {
             RecordingsListContent(
                 state = listState,
+                selectionMode = isSelectionMode,
+                selectedUris = selectedUris,
+                enabled = !isChanging && !isTranscribing,
                 onOpen = viewModel::openRecording,
+                onToggleSelection = viewModel::toggleSelection,
+                onEnterSelection = viewModel::enterSelectionMode,
                 onRetry = viewModel::refresh,
                 contentPadding = params.contentPadding,
             )
@@ -256,8 +379,8 @@ internal fun RecordingsScreen(
                 playbackState = playbackState,
                 onTogglePlayback = viewModel::togglePlayback,
                 onSeek = viewModel::seekPlayback,
-                onRetryMetadata = viewModel::retryMetadata,
                 onRetryTranscript = viewModel::retryTranscript,
+                onRefresh = viewModel::refresh,
                 contentPadding = params.contentPadding,
             )
         }
@@ -289,11 +412,18 @@ internal fun RecordingsScreen(
 @Composable
 private fun RecordingsListContent(
     state: RecordingsListState,
+    selectionMode: Boolean,
+    selectedUris: Set<String>,
+    enabled: Boolean,
     onOpen: (LibraryRecording) -> Unit,
+    onToggleSelection: (LibraryRecording) -> Unit,
+    onEnterSelection: () -> Unit,
     onRetry: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(),
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
+    val selectLabel = stringResource(R.string.recordings_select)
 
     Box(modifier = Modifier.fillMaxSize()) {
         when {
@@ -321,27 +451,82 @@ private fun RecordingsListContent(
                         items = state.recordings,
                         key = { _, recording -> recording.uri.toString() },
                     ) { index, recording ->
-                        val timestamp = remember(recording.lastModified) {
-                            formatTimestamp(recording.lastModified)
+                        val displayInfo = remember(
+                            recording.uri,
+                            recording.callInfo,
+                            recording.lastModified,
+                            recording.size,
+                            resources,
+                            context,
+                        ) {
+                            recordingListDisplay(
+                                recording = recording,
+                                context = context,
+                                resources = resources,
+                            )
                         }
-                        val size = remember(recording.size) {
-                            Formatter.formatShortFileSize(context, recording.size)
-                        }
+                        val isSelected = recording.uri.toString() in selectedUris
+                        val rowTitle = displayInfo.title
+                        val rowSummary = displayInfo.summary
 
                         Preference(
-                            onClick = { onOpen(recording) },
+                            onClick = {
+                                if (selectionMode) {
+                                    onToggleSelection(recording)
+                                } else {
+                                    onOpen(recording)
+                                }
+                            },
                             shapes = betterSegmentedShapes(
                                 index = index,
                                 count = state.recordings.size,
                             ),
-                            title = {
-                                Text(
-                                    text = recording.name,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            enabled = enabled,
+                            onLongClick = if (selectionMode) {
+                                null
+                            } else {
+                                {
+                                    onEnterSelection()
+                                    onToggleSelection(recording)
+                                }
                             },
-                            summary = { Text(text = "$timestamp · $size") },
+                            onLongClickLabel = selectLabel,
+                            modifier = if (selectionMode) {
+                                Modifier.semantics { role = Role.Checkbox }
+                            } else {
+                                Modifier
+                            },
+                            title = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (selectionMode) {
+                                        Checkbox(
+                                            checked = isSelected,
+                                            onCheckedChange = null,
+                                            enabled = enabled,
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = rowTitle,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (rowSummary.isNotEmpty()) {
+                                            Text(
+                                                text = rowSummary,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
                         )
                     }
                 }
@@ -355,6 +540,48 @@ private fun RecordingsListContent(
             }
         }
     }
+}
+
+private data class RecordingListDisplay(
+    val title: String,
+    val summary: String,
+)
+
+private fun recordingTitle(
+    context: android.content.Context,
+    info: RecordingDisplayInfo?,
+    fallback: String,
+): String = info?.name ?: formatPhoneNumber(context, info?.phoneNumber) ?: fallback
+
+private fun recordingListDisplay(
+    recording: LibraryRecording,
+    context: android.content.Context,
+    resources: Resources,
+): RecordingListDisplay {
+    val info = recording.callInfo?.toDisplayInfo()
+    val formattedPhone = formatPhoneNumber(context, info?.phoneNumber)
+    val title = info?.name ?: formattedPhone ?: recording.name
+    val summaryParts = ArrayList<String>()
+    val dateTimestamp = info?.timestampMs ?: recording.lastModified
+    if (dateTimestamp > 0L) {
+        summaryParts.add(formatTimestamp(dateTimestamp))
+    }
+    info?.direction?.let { direction ->
+        summaryParts.add(directionLabel(resources, direction))
+    }
+    info?.durationSeconds?.let { seconds ->
+        summaryParts.add(formatDurationSeconds(seconds))
+    }
+    if (info?.name != null && formattedPhone != null) {
+        summaryParts.add(formattedPhone)
+    }
+    if (info == null || !info.hasUsefulInfo) {
+        summaryParts.add(Formatter.formatShortFileSize(context, recording.size))
+    }
+    return RecordingListDisplay(
+        title = title,
+        summary = summaryParts.joinToString(" · "),
+    )
 }
 
 @Composable
@@ -391,10 +618,13 @@ private fun RecordingDetailsContent(
     playbackState: RecordingsPlayer.State,
     onTogglePlayback: () -> Unit,
     onSeek: (Int) -> Unit,
-    onRetryMetadata: () -> Unit,
     onRetryTranscript: () -> Unit,
+    onRefresh: () -> Unit,
     contentPadding: PaddingValues = PaddingValues(),
 ) {
+    var selectedTab by rememberSaveable(details.recording.uri.toString()) {
+        mutableStateOf(0)
+    }
     PreferenceColumn(contentPadding = contentPadding) {
         item(key = "playback_header") {
             PreferenceCategory(
@@ -408,35 +638,52 @@ private fun RecordingDetailsContent(
                 onSeek = onSeek,
             )
         }
-        item(key = "metadata_header") {
-            PreferenceCategory(
-                title = { Text(text = stringResource(R.string.recordings_metadata_title)) },
-            )
+        item(key = "details_tabs") {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = PreferenceDefaults.MaxWidth)
+                    .fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceBright,
+            ) {
+                TabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = MaterialTheme.colorScheme.surfaceBright,
+                ) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = {
+                            Text(text = stringResource(R.string.recordings_metadata_title))
+                        },
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = {
+                            selectedTab = 1
+                            onRefresh()
+                        },
+                        text = {
+                            Text(text = stringResource(R.string.recordings_transcript_title))
+                        },
+                    )
+                }
+            }
         }
-        item(key = "metadata") {
-            SelectableTextSurface(
-                state = details.metadata,
-                monospace = true,
-                emptyText = stringResource(R.string.recordings_metadata_missing),
-                errorText = stringResource(R.string.recordings_metadata_failed),
-                retryLabel = stringResource(R.string.recordings_retry),
-                onRetry = onRetryMetadata,
-            )
-        }
-        item(key = "transcript_header") {
-            PreferenceCategory(
-                title = { Text(text = stringResource(R.string.recordings_transcript_title)) },
-            )
-        }
-        item(key = "transcript") {
-            SelectableTextSurface(
-                state = details.transcript,
-                monospace = false,
-                emptyText = stringResource(R.string.recordings_transcript_missing),
-                errorText = stringResource(R.string.recordings_transcript_failed),
-                retryLabel = stringResource(R.string.recordings_retry),
-                onRetry = onRetryTranscript,
-            )
+        when (selectedTab) {
+            0 -> item(key = "metadata") {
+                MetadataSurface(recording = details.recording)
+            }
+            else -> item(key = "transcript") {
+                SelectableTextSurface(
+                    state = details.transcript,
+                    monospace = false,
+                    emptyText = stringResource(R.string.recordings_transcript_missing),
+                    errorText = stringResource(R.string.recordings_transcript_failed),
+                    retryLabel = stringResource(R.string.recordings_retry),
+                    onRetry = onRetryTranscript,
+                )
+            }
         }
     }
 }
@@ -517,6 +764,113 @@ private fun PlaybackCard(
                 modifier = Modifier.align(Alignment.End),
             )
         }
+    }
+}
+
+@Composable
+private fun MetadataSurface(recording: LibraryRecording) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val info = remember(recording.callInfo) { recording.callInfo?.toDisplayInfo() }
+    val phone = formatPhoneNumber(context, info?.phoneNumber)
+    Surface(
+        modifier = Modifier
+            .widthIn(max = PreferenceDefaults.MaxWidth)
+            .fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceBright,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (info == null) {
+                Text(
+                    text = stringResource(
+                        if (recording.metadataUri == null) {
+                            R.string.recordings_metadata_missing
+                        } else {
+                            R.string.recordings_metadata_invalid
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val contactName = info?.name
+            if (info != null) {
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (contactName != null) {
+                            MetadataRow(
+                                label = stringResource(R.string.recordings_metadata_contact),
+                                value = contactName,
+                            )
+                        }
+                        if (phone != null) {
+                            MetadataRow(
+                                label = stringResource(R.string.recordings_metadata_phone),
+                                value = phone,
+                            )
+                        }
+                        info.timestampMs?.let { timestamp ->
+                            MetadataRow(
+                                label = stringResource(R.string.recordings_metadata_date),
+                                value = formatTimestamp(timestamp),
+                            )
+                        }
+                        info.direction?.let { direction ->
+                            MetadataRow(
+                                label = stringResource(R.string.recordings_metadata_direction),
+                                value = directionLabel(resources, direction),
+                            )
+                        }
+                        info.durationSeconds?.let { seconds ->
+                            MetadataRow(
+                                label = stringResource(R.string.recordings_metadata_duration),
+                                value = formatDurationSeconds(seconds),
+                            )
+                        }
+                        recording.callInfo?.format?.let { format ->
+                            MetadataRow(
+                                label = stringResource(R.string.recordings_metadata_format),
+                                value = format,
+                            )
+                        }
+                        recording.callInfo?.simSlot?.takeIf { it > 0 }?.let { slot ->
+                            MetadataRow(
+                                label = stringResource(R.string.recordings_metadata_sim),
+                                value = slot.toString(),
+                            )
+                        }
+                    }
+                }
+            }
+            SelectionContainer {
+                MetadataRow(
+                    label = stringResource(R.string.recordings_file_label),
+                    value = recording.name,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetadataRow(
+    label: String,
+    value: String,
+) {
+    Column {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
@@ -712,6 +1066,15 @@ private fun recordingStem(name: String): String {
     return if (index > 0) name.substring(0, index) else name
 }
 
+private fun directionLabel(resources: Resources, direction: String): String = resources.getString(
+    when (direction) {
+        "in" -> R.string.recordings_direction_in
+        "out" -> R.string.recordings_direction_out
+        "conference" -> R.string.recordings_direction_conference
+        else -> R.string.recordings_direction_unknown
+    }
+)
+
 private fun formatTimestamp(timestampMs: Long): String {
     if (timestampMs <= 0L) return "—"
     return try {
@@ -725,14 +1088,43 @@ private fun formatTimestamp(timestampMs: Long): String {
     }
 }
 
-private fun formatDuration(ms: Int): String {
-    val totalSeconds = ms.coerceAtLeast(0) / 1000
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        String.format(Locale.getDefault(), "%d:%02d:%02d", hours, minutes, seconds)
+private fun transcriptionResultMessage(resources: Resources, alert: RecordingsAlert): String {
+    if (alert.unavailable) {
+        return resources.getString(R.string.recordings_transcription_unavailable)
+    }
+    val parts = ArrayList<String>()
+    if (alert.queued > 0) {
+        parts.add(resources.getString(R.string.recordings_transcription_queued, alert.queued))
+    }
+    if (alert.skipped > 0) {
+        parts.add(resources.getString(R.string.recordings_transcription_skipped, alert.skipped))
+    }
+    if (alert.failed > 0) {
+        parts.add(resources.getString(R.string.recordings_transcription_failed_count, alert.failed))
+    }
+    return if (parts.isEmpty()) {
+        resources.getString(R.string.recordings_transcription_failed)
     } else {
-        String.format(Locale.getDefault(), "%d:%02d", minutes, seconds)
+        parts.joinToString(" · ")
+    }
+}
+
+private fun formatDuration(ms: Int): String =
+    formatDurationTotalSeconds(ms.coerceAtLeast(0) / 1000L)
+
+private fun formatDurationSeconds(seconds: Double): String {
+    if (!seconds.isFinite() || seconds < 0.0) return "—"
+    return formatDurationTotalSeconds(seconds.roundToLong())
+}
+
+private fun formatDurationTotalSeconds(totalSeconds: Long): String {
+    val safeSeconds = totalSeconds.coerceAtLeast(0L)
+    val hours = safeSeconds / 3600
+    val minutes = (safeSeconds % 3600) / 60
+    val secs = safeSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.getDefault(), "%d:%02d:%02d", hours, minutes, secs)
+    } else {
+        String.format(Locale.getDefault(), "%d:%02d", minutes, secs)
     }
 }

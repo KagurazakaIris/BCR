@@ -6,15 +6,21 @@ package com.chiller3.bcr.library
 
 import android.app.Application
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.chiller3.bcr.output.OutputFile
+import com.chiller3.bcr.transcription.ManualTranscriptionResult
+import com.chiller3.bcr.transcription.TranscriptionJobService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal sealed interface RecordingTextState {
     data object Loading : RecordingTextState
@@ -25,7 +31,6 @@ internal sealed interface RecordingTextState {
 
 internal data class RecordingDetails(
     val recording: LibraryRecording,
-    val metadata: RecordingTextState = RecordingTextState.Loading,
     val transcript: RecordingTextState = RecordingTextState.Loading,
 )
 
@@ -40,11 +45,16 @@ internal data class RecordingsListState(
 internal data class RecordingsAlert(
     val id: Long,
     val kind: Kind,
+    val queued: Int = 0,
+    val skipped: Int = 0,
+    val failed: Int = 0,
+    val unavailable: Boolean = false,
 ) {
     enum class Kind {
         REFRESH_FAILED,
         RENAME_FAILED,
         TRANSCRIPTION_PENDING,
+        TRANSCRIPTION_RESULT,
         DELETE_FAILED,
         PLAYBACK_FAILED,
     }
@@ -65,18 +75,23 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
     private val _isChanging = MutableStateFlow(false)
     val isChanging: StateFlow<Boolean> = _isChanging.asStateFlow()
 
+    private val _isSelectionMode = MutableStateFlow(false)
+    val isSelectionMode: StateFlow<Boolean> = _isSelectionMode.asStateFlow()
+
+    private val _selectedUris = MutableStateFlow<Set<String>>(emptySet())
+    val selectedUris: StateFlow<Set<String>> = _selectedUris.asStateFlow()
+
+    private val _isTranscribing = MutableStateFlow(false)
+    val isTranscribing: StateFlow<Boolean> = _isTranscribing.asStateFlow()
+
     private val player = RecordingsPlayer(application) {
         emitAlert(RecordingsAlert.Kind.PLAYBACK_FAILED)
     }
     val playbackState: StateFlow<RecordingsPlayer.State> = player.state
 
     private var listJob: Job? = null
-    private var metadataJob: Job? = null
     private var transcriptJob: Job? = null
     private var nextAlertId = 0L
-
-    private val newestFirst = compareByDescending<LibraryRecording> { it.lastModified }
-        .thenBy { it.name }
 
     init {
         refresh()
@@ -95,7 +110,7 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
 
         listJob = viewModelScope.launch {
             try {
-                val recordings = repository.list().sortedWith(newestFirst)
+                val recordings = repository.list()
                 _listState.update { state ->
                     state.copy(
                         recordings = recordings,
@@ -106,6 +121,7 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
                     )
                 }
                 syncSelectedWithList(recordings)
+                syncSelectionWithList(recordings)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -124,6 +140,14 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
         }
     }
 
+    private fun syncSelectionWithList(recordings: List<LibraryRecording>) {
+        val availableUris = recordings.mapTo(HashSet()) { it.uri.toString() }
+        _selectedUris.update { selected -> selected.intersect(availableUris) }
+        if (_isSelectionMode.value && availableUris.isEmpty()) {
+            _isSelectionMode.value = false
+        }
+    }
+
     private fun syncSelectedWithList(recordings: List<LibraryRecording>) {
         val currentDetails = _details.value ?: return
         val oldRecording = currentDetails.recording
@@ -133,7 +157,6 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
             return
         }
         if (updated != oldRecording) {
-            val metadataChanged = updated.metadataUri != oldRecording.metadataUri
             val transcriptChanged = updated.transcriptUri != oldRecording.transcriptUri
             _details.update { details ->
                 if (details?.recording?.uri == updated.uri) {
@@ -142,9 +165,6 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
                     details
                 }
             }
-            if (metadataChanged) {
-                loadMetadata(updated)
-            }
             if (transcriptChanged) {
                 loadTranscript(updated)
             }
@@ -152,58 +172,116 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
     }
 
     fun openRecording(recording: LibraryRecording) {
+        if (_isSelectionMode.value) return
         if (_details.value?.recording == recording) return
-        metadataJob?.cancel()
         transcriptJob?.cancel()
         _details.value = RecordingDetails(recording)
         player.load(recording.uri)
-        loadMetadata(recording)
         loadTranscript(recording)
     }
 
+    fun enterSelectionMode() {
+        if (_listState.value.recordings.isEmpty() || _isChanging.value) return
+        _isSelectionMode.value = true
+    }
+
+    fun exitSelectionMode() {
+        _isSelectionMode.value = false
+        _selectedUris.value = emptySet()
+    }
+
+    fun toggleSelection(recording: LibraryRecording) {
+        if (_isChanging.value) return
+        val key = recording.uri.toString()
+        _selectedUris.update { selected ->
+            if (key in selected) selected - key else selected + key
+        }
+    }
+
+    fun toggleSelectAll() {
+        if (_isChanging.value) return
+        val allUris = _listState.value.recordings.mapTo(HashSet()) { it.uri.toString() }
+        _selectedUris.update { selected ->
+            if (allUris.isNotEmpty() && selected.containsAll(allUris)) emptySet() else allUris
+        }
+    }
+
+    fun transcribeRecording(recording: LibraryRecording) {
+        transcribe(listOf(recording), fromSelection = false)
+    }
+
+    fun transcribeSelected() {
+        val selected = _selectedUris.value
+        if (selected.isEmpty()) return
+        val recordings = _listState.value.recordings.filter { it.uri.toString() in selected }
+        if (recordings.isEmpty()) return
+        transcribe(recordings, fromSelection = true)
+    }
+
+    private fun transcribe(recordings: List<LibraryRecording>, fromSelection: Boolean) {
+        if (_isChanging.value || _isTranscribing.value || recordings.isEmpty()) return
+        _isTranscribing.value = true
+        viewModelScope.launch {
+            val result = try {
+                val files = recordings.map(::toOutputFile)
+                withContext(Dispatchers.IO) {
+                    TranscriptionJobService.enqueueManual(getApplication<Application>(), files)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not enqueue manual transcription (${e.javaClass.simpleName})")
+                ManualTranscriptionResult(
+                    queued = 0,
+                    skipped = 0,
+                    failed = recordings.size,
+                    unavailable = false,
+                )
+            } finally {
+                _isTranscribing.value = false
+            }
+
+            if (result.unavailable) {
+                emitAlert(
+                    RecordingsAlert.Kind.TRANSCRIPTION_RESULT,
+                    unavailable = true,
+                )
+            } else {
+                emitAlert(
+                    RecordingsAlert.Kind.TRANSCRIPTION_RESULT,
+                    queued = result.queued,
+                    skipped = result.skipped,
+                    failed = result.failed,
+                )
+            }
+
+            if (fromSelection && result.queued > 0) {
+                exitSelectionMode()
+            }
+            refresh()
+        }
+    }
+
+    private fun toOutputFile(recording: LibraryRecording): OutputFile {
+        val path = recording.relativePath.takeIf { it.isNotBlank() } ?: recording.name
+        return OutputFile(
+            uri = recording.uri,
+            redacted = "<recording>",
+            path = path,
+            moveError = null,
+            mimeType = recording.mimeType,
+        )
+    }
+
     fun closeRecording() {
-        metadataJob?.cancel()
         transcriptJob?.cancel()
-        metadataJob = null
         transcriptJob = null
         player.reset()
         _details.value = null
     }
 
-    fun retryMetadata() {
-        _details.value?.recording?.let(::loadMetadata)
-    }
-
     fun retryTranscript() {
         _details.value?.recording?.let(::loadTranscript)
-    }
-
-    private fun loadMetadata(recording: LibraryRecording) {
-        metadataJob?.cancel()
-        val uri = recording.metadataUri
-        if (uri == null) {
-            updateDetails(recording.uri) { it.copy(metadata = RecordingTextState.Empty) }
-            return
-        }
-        updateDetails(recording.uri) { it.copy(metadata = RecordingTextState.Loading) }
-        metadataJob = viewModelScope.launch {
-            try {
-                val text = repository.readText(uri)
-                updateDetails(recording.uri) {
-                    it.copy(
-                        metadata = if (text.isBlank()) {
-                            RecordingTextState.Empty
-                        } else {
-                            RecordingTextState.Content(text)
-                        }
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                updateDetails(recording.uri) { it.copy(metadata = RecordingTextState.Error) }
-            }
-        }
     }
 
     private fun loadTranscript(recording: LibraryRecording) {
@@ -255,7 +333,6 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
                 state.copy(
                     recordings = state.recordings
                         .map { if (it.uri == recording.uri) updated else it }
-                        .sortedWith(newestFirst)
                 )
             }
             if (_details.value?.recording?.uri == recording.uri && updated != recording) {
@@ -279,7 +356,7 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
     }
 
     private fun changeRecording(failure: RecordingsAlert.Kind, change: suspend () -> Unit) {
-        if (_isChanging.value) return
+        if (_isChanging.value || _isTranscribing.value) return
         _isChanging.value = true
         listJob?.cancel()
         listJob = null
@@ -319,13 +396,30 @@ internal class RecordingsViewModel(application: Application) : AndroidViewModel(
         _alerts.update { alerts -> alerts.filterNot { it.id == id } }
     }
 
-    private fun emitAlert(kind: RecordingsAlert.Kind) {
-        val alert = RecordingsAlert(nextAlertId++, kind)
+    private fun emitAlert(
+        kind: RecordingsAlert.Kind,
+        queued: Int = 0,
+        skipped: Int = 0,
+        failed: Int = 0,
+        unavailable: Boolean = false,
+    ) {
+        val alert = RecordingsAlert(
+            id = nextAlertId++,
+            kind = kind,
+            queued = queued,
+            skipped = skipped,
+            failed = failed,
+            unavailable = unavailable,
+        )
         _alerts.update { it + alert }
     }
 
     override fun onCleared() {
         player.release()
         super.onCleared()
+    }
+
+    companion object {
+        private const val TAG = "RecordingsViewModel"
     }
 }

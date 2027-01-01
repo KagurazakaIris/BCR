@@ -90,7 +90,7 @@ As the name alludes, BCR intends to be a basic as possible. The project will hav
 
 ## Recording library
 
-Open **Recordings** from the main screen to play local recordings, view available call metadata and transcripts, or rename and delete files. When renaming or deleting audio, you can explicitly include the matching metadata and transcript. The library reads the selected output directory and BCR's fallback directory. Recordings already archived to WebDAV are stored on the server.
+Open **Recordings** from the main screen to play local recordings, view call details and transcripts, or rename and delete files. Calls appear with their saved details when metadata is available; older recordings without metadata still appear by filename. You can request offline transcription for one recording, selected recordings, or the entire library once the model is installed. When renaming or deleting audio, you can explicitly include the matching metadata and transcript. The library reads the selected output directory and BCR's fallback directory. Recordings already archived to WebDAV are stored on the server.
 
 ## Recording announcement
 
@@ -116,7 +116,7 @@ The output directory is not available before the device is unlocked for the firs
 
 In **Output directory → WebDAV**, enable archiving and enter the HTTPS URL of an existing directory. If the server uses HTTP Basic authentication, enter the username and password for that directory. The server must allow full `GET` requests and conditional `PUT` requests (`If-None-Match: *`).
 
-BCR queues new, completed recordings in private storage, including the JSON metadata when enabled. If offline transcription is enabled, BCR finishes the transcript on the device before uploading the recording and its `*.transcript.txt` file. A transcription failure keeps the recording in the queue; select **Retry** to try again. Uploads use the final filenames, and BCR reads each file back to verify SHA-256 before removing the local copies. Uploads wait for network access and for the first device unlock. Archiving does not upload old recordings or debug logs. Local file retention does not apply to queued recordings or remote files.
+BCR queues new, completed recordings and their JSON metadata in private storage. If offline transcription is enabled, BCR finishes the transcript on the device before uploading the recording and its `*.transcript.txt` file. A transcription failure keeps the recording in the queue; select **Retry** in the WebDAV settings to try again. Uploads use the final filenames, and BCR reads each file back to verify SHA-256 before removing the local copies. Uploads wait for network access and for the first device unlock. Archiving does not upload old recordings or debug logs. Local file retention does not apply to queued recordings or remote files.
 
 The WebDAV settings show pending and blocked recordings. If the server already has a different file at the upload path, BCR keeps the local recording instead of replacing the remote file. Resolve the conflict on the server and select **Retry**. Disabling archiving leaves queued recordings on the device. Changing the destination does not send those recordings to the new server; restore the previous directory URL and username to resume them. Recordings interrupted before they could enter the queue can be recovered to `WebDAV recovery` in the default local storage directory.
 
@@ -205,13 +205,13 @@ Note that due to Android Storage Access Framework's poor performance, using subd
 
 Offline transcription is off by default. To enable it, confirm the approximately 1.88 GB download from the [official Qwen Hugging Face repository](https://huggingface.co/Qwen/Qwen3-ASR-0.6B). The download waits for an unmetered connection and uses up to about 3.8 GB of storage during installation. Transcription requires an arm64 or x86-64 device with at least 5 GiB of RAM reported by Android.
 
-Open **Transcription tasks** from the main screen to see queued work, the current processing stage and progress, and task results.
+Open **Transcription tasks** to see queued and running work, including the current processing stage and progress. Finished jobs leave the list; saved transcripts appear with their recordings in **Recordings**.
 
 After the model is ready, BCR transcribes newly saved recordings in the background and saves a UTF-8 `*.transcript.txt` file next to each recording. Recordings made before the first device unlock are eligible after they move to the output directory or the WebDAV queue becomes accessible. The job may be delayed while the battery is low, and processing on the CPU can take longer than the call itself. Turning transcription off cancels pending local-only jobs and pauses WebDAV entries already waiting for a transcript until transcription is enabled again. The verified model is kept for later use.
 
 ## Metadata file
 
-If the `Write metadata file` option is enabled, BCR will write a JSON file to the output directory containing all of the details that BCR knows about the call as well as information about the recorded audio. The file has the same name as the audio file, except with a `.json` extension.
+BCR writes a JSON file beside each saved recording with the call details and audio information it has. The file uses the same base name as the audio, with a `.json` extension.
 
 The JSON structure is shown in the following example. Note that only `app_version_code`, `app_version_name`, `timestamp_unix_ms`, `timestamp`, and `output.format.*` are guaranteed to exist. If the value for a field can't be determined (eg. when an error occurs or a required permission is denied), then it is set to `null`. Fields that are guaranteed to exist will never be removed in a minor release of BCR, only in a major release.
 

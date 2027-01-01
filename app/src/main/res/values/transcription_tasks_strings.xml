@@ -2,7 +2,7 @@
 <resources>
     <string name="transcription_tasks_title">Transcription tasks</string>
     <string name="transcription_tasks_empty_title">No transcription tasks</string>
-    <string name="transcription_tasks_empty_desc">Queued and completed transcriptions will appear here.</string>
+    <string name="transcription_tasks_empty_desc">Queued and running transcriptions will appear here.</string>
     <string name="transcription_tasks_section_active">Active</string>
     <string name="transcription_tasks_section_history">History</string>
     <string name="transcription_tasks_kind_local">Local</string>

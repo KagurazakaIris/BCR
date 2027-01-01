@@ -121,7 +121,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val retention = remember(reloadPrefs) { Retention.fromPreferences(prefs) }
     val savedFormat = remember(reloadPrefs) { Format.fromPreferences(prefs) }
     val minDuration = remember(reloadPrefs) { prefs.minDuration }
-    val writeMetadata = remember(reloadPrefs) { prefs.writeMetadata }
     val recordTelecomApps = remember(reloadPrefs) { prefs.recordTelecomApps }
     val recordDialingState = remember(reloadPrefs) { prefs.recordDialingState }
     val notificationOpenDir = remember(reloadPrefs) { prefs.notificationOpenDir }
@@ -229,7 +228,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             retention = retention,
             savedFormat = savedFormat,
             minDuration = minDuration,
-            writeMetadata = writeMetadata,
             recordTelecomApps = recordTelecomApps,
             recordDialingState = recordDialingState,
             notificationOpenDir = notificationOpenDir,
@@ -269,10 +267,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             },
             onMinDurationChange = { duration ->
                 prefs.minDuration = duration
-                reloadPrefs++
-            },
-            onWriteMetadataChange = { enabled ->
-                prefs.writeMetadata = enabled
                 reloadPrefs++
             },
             onRecordTelecomAppsChange = { enabled ->
@@ -395,7 +389,6 @@ private fun SettingsContent(
     retention: Retention,
     savedFormat: Format.Companion.SavedFormat,
     minDuration: Int,
-    writeMetadata: Boolean,
     recordTelecomApps: Boolean,
     recordDialingState: Boolean,
     notificationOpenDir: Boolean,
@@ -410,7 +403,6 @@ private fun SettingsContent(
     onOutputDirOpen: () -> Unit,
     onOutputFormatSettings: () -> Unit,
     onMinDurationChange: (Int) -> Unit,
-    onWriteMetadataChange: (Boolean) -> Unit,
     onRecordTelecomAppsChange: (Boolean) -> Unit,
     onRecordDialingStateChange: (Boolean) -> Unit,
     onNotificationOpenDirChange: (Boolean) -> Unit,
@@ -506,17 +498,6 @@ private fun SettingsContent(
                 shapes = BetterSegmentedShapes.top(),
                 title = { Text(text = stringResource(R.string.pref_min_duration_name)) },
                 summary = { Text(text = minDurationSummary(minDuration)) },
-                modifier = Modifier.animateItem(),
-            )
-        }
-
-        item(key = "write_metadata") {
-            SwitchPreference(
-                checked = writeMetadata,
-                onCheckedChange = onWriteMetadataChange,
-                shapes = BetterSegmentedShapes.middle(),
-                title = { Text(text = stringResource(R.string.pref_write_metadata_name)) },
-                summary = { Text(text = stringResource(R.string.pref_write_metadata_desc)) },
                 modifier = Modifier.animateItem(),
             )
         }
@@ -822,7 +803,6 @@ private fun PreviewSettingsScreen() {
                 retention = DaysRetention(365U),
                 savedFormat = savedFormat,
                 minDuration = 5,
-                writeMetadata = true,
                 recordTelecomApps = false,
                 recordDialingState = false,
                 notificationOpenDir = false,
@@ -842,7 +822,6 @@ private fun PreviewSettingsScreen() {
                 onOutputDirOpen = {},
                 onOutputFormatSettings = {},
                 onMinDurationChange = {},
-                onWriteMetadataChange = {},
                 onRecordTelecomAppsChange = {},
                 onRecordDialingStateChange = {},
                 onNotificationOpenDirChange = {},

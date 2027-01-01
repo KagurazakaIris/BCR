@@ -46,6 +46,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
@@ -317,11 +318,9 @@ class RecorderThread(
                         if (webDavDraft != null && status == Status.Succeeded) {
                             val audio = outputDocFile
                             try {
-                                if (prefs.writeMetadata) {
-                                    metadata = writeMetadataFile(
-                                        finalPath.value, recordingInfo, webDavDraft.directory)
-                                        ?: throw IOException("Failed to stage recording metadata")
-                                }
+                                metadata = writeMetadataFile(
+                                    finalPath.value, recordingInfo, webDavDraft.directory)
+                                    ?: throw IOException("Failed to stage recording metadata")
                                 val name = finalPath.value.last()
                                 val files = listOfNotNull(
                                     WebDavQueue.Attachment(audio.uri.toFile(), name,
@@ -356,14 +355,15 @@ class RecorderThread(
 
                             metadata = metadata?.let {
                                 try {
-                                    val moved = dirUtils.moveToOutputDir(
-                                        it.toDocumentFile(context), finalPath.value, it.mimeType)
+                                    val moved = dirUtils.moveMetadataBeside(
+                                        it.toDocumentFile(context), outputDocFile!!)
                                     it.copy(uri = moved.uri,
                                         redacted = outputFilenameGenerator.redactor.redact(moved.uri))
                                 } catch (e: Exception) {
                                     it.copy(moveError = e)
                                 }
-                            } ?: writeMetadataFile(finalPath.value, recordingInfo)
+                            } ?: writeMetadataFile(
+                                finalPath.value, recordingInfo, audioFile = outputDocFile)
                             metadata?.let(additionalFiles::add)
                         }
                     } else {
@@ -527,14 +527,12 @@ class RecorderThread(
         path: List<String>,
         recordingInfo: RecordingInfo?,
         stagingDirectory: File? = null,
+        audioFile: DocumentFile? = null,
     ): OutputFile? {
-        if (stagingDirectory == null && !prefs.writeMetadata) {
-            Log.i(tag, "Metadata writing is disabled")
-            return null
-        }
-
         Log.i(tag, "Writing metadata file")
 
+        var localStaging: File? = null
+        var stagedMetadata: DocumentFile? = null
         try {
             val formatJson = FormatJson(
                 type = format.name,
@@ -569,19 +567,26 @@ class RecorderThread(
             )
             val metadataBytes = JSON_FORMAT.encodeToString(metadataJson).toByteArray()
 
-            // Always create in the default directory and then move to ensure that we don't race
-            // with the direct boot file migration process.
-            var metadataFile = dirUtils.createFileInDefaultDir(
-                path, MIME_METADATA, stagingDirectory ?: prefs.defaultOutputDir)
+            // Stage before publishing so direct boot migration never sees a partially written JSON.
+            val directory = stagingDirectory ?: Files.createTempDirectory(
+                prefs.defaultOutputDir.toPath(), ".metadata-",
+            ).toFile().also { localStaging = it }
+            val stagingPath = if (stagingDirectory == null) {
+                listOf(audioFile?.name?.substringBeforeLast('.') ?: path.last())
+            } else {
+                path
+            }
+            var metadataFile = dirUtils.createFileInDefaultDir(stagingPath, MIME_METADATA, directory)
+                .also { stagedMetadata = it }
             dirUtils.openFile(metadataFile, write = true, truncate = true).use {
                 writeFully(it.fileDescriptor, metadataBytes, 0, metadataBytes.size)
                 if (stagingDirectory != null) Os.fsync(it.fileDescriptor)
             }
 
             var moveError: Exception? = null
-            if (stagingDirectory == null) {
+            if (audioFile != null) {
                 try {
-                    metadataFile = dirUtils.moveToOutputDir(metadataFile, path, MIME_METADATA)
+                    metadataFile = dirUtils.moveMetadataBeside(metadataFile, audioFile)
                 } catch (e: Exception) {
                     moveError = e
                 }
@@ -596,7 +601,10 @@ class RecorderThread(
             )
         } catch (e: Exception) {
             Log.w(tag, "Failed to write metadata file", e)
+            stagedMetadata?.delete()
             return null
+        } finally {
+            localStaging?.delete()
         }
     }
 

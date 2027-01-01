@@ -2,7 +2,7 @@
 <resources>
     <string name="transcription_tasks_title">转录任务</string>
     <string name="transcription_tasks_empty_title">暂无转录任务</string>
-    <string name="transcription_tasks_empty_desc">排队中和已完成的转录会显示在这里。</string>
+    <string name="transcription_tasks_empty_desc">排队中和运行中的转录会显示在这里。</string>
     <string name="transcription_tasks_section_active">进行中</string>
     <string name="transcription_tasks_section_history">历史</string>
     <string name="transcription_tasks_kind_local">本地</string>

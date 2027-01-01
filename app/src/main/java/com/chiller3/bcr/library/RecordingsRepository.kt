@@ -22,6 +22,7 @@ import com.chiller3.bcr.transcription.TranscriptionModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -40,6 +41,11 @@ import java.util.concurrent.ConcurrentHashMap
  * [mimeType] is the canonical MIME type of the supported BCR audio container. [lastModified] is in
  * milliseconds since the Unix epoch and [size] is in bytes. Providers that do not report a value
  * yield `0`.
+ *
+ * [relativePath] is the `/`-separated path of the audio file relative to the selected SAF tree
+ * root or local output root, using the actual directory names and physical filename. It is kept in
+ * sync when the recording is renamed. [callInfo] contains best-effort details parsed from the
+ * companion metadata JSON file, if present and readable.
  */
 internal data class LibraryRecording(
     val uri: Uri,
@@ -49,6 +55,8 @@ internal data class LibraryRecording(
     val size: Long,
     val metadataUri: Uri?,
     val transcriptUri: Uri?,
+    val relativePath: String,
+    val callInfo: RecordingCallInfo?,
 )
 
 /**
@@ -76,13 +84,30 @@ internal class RecordingsRepository(context: Context) {
      */
     private val parentCache = ConcurrentHashMap<String, String>()
 
+    private data class MetadataRevision(
+        val size: Long,
+        val lastModified: Long,
+    )
+
+    private data class CachedCallInfo(
+        val revision: MetadataRevision,
+        val callInfo: RecordingCallInfo?,
+    )
+
+    /**
+     * Caches parsed metadata keyed by metadata URI and file revision so repeated refreshes avoid
+     * re-reading unchanged metadata files. Bounded to avoid unbounded growth on large libraries.
+     */
+    private val callInfoCache = ConcurrentHashMap<String, CachedCallInfo>()
+
     /**
      * List all supported recordings, recursively, from the configured SAF tree and the local
      * output/fallback directories. Unavailable or revoked providers are skipped so that locally
      * available recordings are still returned.
      *
-     * Results are sorted newest-first by [LibraryRecording.lastModified], with [LibraryRecording.name]
-     * and URI as tie breakers.
+     * Results are sorted newest-first by call timestamp from [LibraryRecording.callInfo] when
+     * available, falling back to [LibraryRecording.lastModified], with [LibraryRecording.lastModified],
+     * [LibraryRecording.name], and URI as tie breakers.
      */
     suspend fun list(): List<LibraryRecording> = withContext(Dispatchers.IO) {
         val recordings = LinkedHashMap<String, LibraryRecording>()
@@ -128,7 +153,10 @@ internal class RecordingsRepository(context: Context) {
         }
 
         recordings.values.sortedWith(
-            compareByDescending<LibraryRecording> { it.lastModified }
+            compareByDescending<LibraryRecording> { recording ->
+                recording.callInfo?.timestamp?.takeIf { it > 0L } ?: recording.lastModified
+            }
+                .thenByDescending { it.lastModified }
                 .thenBy { it.name.lowercase(Locale.ROOT) }
                 .thenBy { it.uri.toString() }
         )
@@ -364,6 +392,18 @@ internal class RecordingsRepository(context: Context) {
         val children: List<ContentEntry>,
     )
 
+    private data class LocalDirectoryTask(
+        val dir: File,
+        val depth: Int,
+        val relativeSegments: List<String>,
+    )
+
+    private data class ContentDirectoryTask(
+        val docId: String,
+        val depth: Int,
+        val relativeSegments: List<String>,
+    )
+
     private fun localOutputRoots() = listOfNotNull(
         appContext.getExternalFilesDir(null),
         prefs.directBootCompletedDir,
@@ -399,13 +439,13 @@ internal class RecordingsRepository(context: Context) {
         }
         if (!canonicalRoot.isDirectory) return
 
-        val queue = ArrayDeque<Pair<File, Int>>()
-        queue.add(root.absoluteFile to 0)
+        val queue = ArrayDeque<LocalDirectoryTask>()
+        queue.add(LocalDirectoryTask(root.absoluteFile, 0, emptyList()))
         val visitedDirs = HashSet<String>()
         var directoryCount = 0
 
         while (queue.isNotEmpty()) {
-            val (dir, depth) = queue.removeFirst()
+            val (dir, depth, relativeSegments) = queue.removeFirst()
             val canonical = try {
                 dir.canonicalPath
             } catch (_: Exception) {
@@ -425,23 +465,31 @@ internal class RecordingsRepository(context: Context) {
             } ?: continue
 
             val filesByName = HashMap<String, File>()
-            val subdirs = ArrayList<File>()
+            val subdirs = ArrayList<Pair<File, String>>()
             for (child in children) {
                 val childName = child.name
                 if (childName.isEmpty() || isSymbolicLink(child)) continue
                 if (child.isDirectory) {
                     if (depth == 0 && childName == TranscriptionModel.DIRECTORY_NAME) continue
-                    subdirs.add(child)
+                    if (!isSafeRelativePathSegment(childName)) {
+                        Log.w(TAG, "Skipping local directory with unsafe name")
+                        continue
+                    }
+                    subdirs.add(child to childName)
                 } else if (child.isFile) {
+                    if (!isSafeRelativePathSegment(childName)) {
+                        Log.w(TAG, "Skipping local file with unsafe name")
+                        continue
+                    }
                     filesByName[childName] = child
                 }
             }
 
-            collectLocalRecordings(filesByName, recordings)
+            collectLocalRecordings(filesByName, recordings, relativeSegments)
 
             if (depth < MAX_TRAVERSAL_DEPTH) {
-                for (subdir in subdirs) {
-                    queue.add(subdir to depth + 1)
+                for ((subdir, segment) in subdirs) {
+                    queue.add(LocalDirectoryTask(subdir, depth + 1, relativeSegments + segment))
                 }
             }
         }
@@ -450,23 +498,35 @@ internal class RecordingsRepository(context: Context) {
     private fun collectLocalRecordings(
         filesByName: Map<String, File>,
         recordings: MutableMap<String, LibraryRecording>,
+        relativeDir: List<String>,
     ) {
         val counts = audioStemCounts(filesByName.keys)
         for ((name, file) in filesByName) {
             val mimeType = audioMimeTypeForName(name) ?: continue
+            val relativePath = safeRelativePath(relativeDir, name) ?: continue
             val uri = Uri.fromFile(file)
             if (RecorderThread.isActiveOutput(uri)) continue
             val stem = name.substring(0, name.lastIndexOf('.'))
             val metadata = filesByName["$stem$METADATA_SUFFIX"].takeIf { counts[stem] == 1 }
             val transcript = filesByName["$stem$TRANSCRIPT_SUFFIX"].takeIf { counts[stem] == 1 }
+            val metadataUri = metadata?.let(Uri::fromFile)
+            val callInfo = metadata?.let { metadataFile ->
+                resolveCallInfo(
+                    Uri.fromFile(metadataFile),
+                    metadataFile.length().coerceAtLeast(0L),
+                    metadataFile.lastModified().coerceAtLeast(0L),
+                )
+            }
             val recording = LibraryRecording(
                 uri = uri,
                 name = name,
                 mimeType = mimeType,
                 lastModified = file.lastModified().coerceAtLeast(0L),
                 size = file.length().coerceAtLeast(0L),
-                metadataUri = metadata?.let(Uri::fromFile),
+                metadataUri = metadataUri,
                 transcriptUri = transcript?.let(Uri::fromFile),
+                relativePath = relativePath,
+                callInfo = callInfo,
             )
             recordings.putIfAbsent(recording.uri.toString(), recording)
         }
@@ -484,14 +544,14 @@ internal class RecordingsRepository(context: Context) {
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
             if (rootDocId.isEmpty()) return
 
-            val queue = ArrayDeque<Pair<String, Int>>()
-            queue.add(rootDocId to 0)
+            val queue = ArrayDeque<ContentDirectoryTask>()
+            queue.add(ContentDirectoryTask(rootDocId, 0, emptyList()))
             val visitedDirs = HashSet<String>()
             visitedDirs.add(rootDocId)
             var directoryCount = 0
 
             while (queue.isNotEmpty()) {
-                val (parentDocId, depth) = queue.removeFirst()
+                val (parentDocId, depth, relativeSegments) = queue.removeFirst()
                 if (depth > MAX_TRAVERSAL_DEPTH) continue
                 if (++directoryCount > MAX_DIRECTORIES_PER_ROOT) {
                     Log.w(TAG, "Stopping SAF directory traversal at directory limit")
@@ -500,25 +560,39 @@ internal class RecordingsRepository(context: Context) {
 
                 val children = queryContentChildren(treeUri, parentDocId) ?: continue
                 val filesByName = HashMap<String, ContentEntry>()
-                val subdirs = ArrayList<String>()
+                val subdirs = ArrayList<ContentDirectoryTask>()
 
                 for (entry in children) {
                     parentCache[contentCacheKey(treeUri, entry.docId)] = parentDocId
                     if (entry.isDirectory) {
                         if (depth == 0 && entry.name == TranscriptionModel.DIRECTORY_NAME) continue
+                        if (!isSafeRelativePathSegment(entry.name)) {
+                            Log.w(TAG, "Skipping SAF directory with unsafe name")
+                            continue
+                        }
                         if (visitedDirs.add(entry.docId)) {
-                            subdirs.add(entry.docId)
+                            subdirs.add(
+                                ContentDirectoryTask(
+                                    entry.docId,
+                                    depth + 1,
+                                    relativeSegments + entry.name,
+                                )
+                            )
                         }
                     } else {
+                        if (!isSafeRelativePathSegment(entry.name)) {
+                            Log.w(TAG, "Skipping SAF file with unsafe name")
+                            continue
+                        }
                         filesByName[entry.name] = entry
                     }
                 }
 
-                collectContentRecordings(filesByName, recordings)
+                collectContentRecordings(filesByName, recordings, relativeSegments)
 
                 if (depth < MAX_TRAVERSAL_DEPTH) {
-                    for (docId in subdirs) {
-                        queue.add(docId to depth + 1)
+                    for (task in subdirs) {
+                        queue.add(task)
                     }
                 }
             }
@@ -532,14 +606,19 @@ internal class RecordingsRepository(context: Context) {
     private fun collectContentRecordings(
         filesByName: Map<String, ContentEntry>,
         recordings: MutableMap<String, LibraryRecording>,
+        relativeDir: List<String>,
     ) {
         val counts = audioStemCounts(filesByName.keys)
         for ((name, entry) in filesByName) {
             val mimeType = audioMimeTypeForName(name) ?: continue
+            val relativePath = safeRelativePath(relativeDir, name) ?: continue
             if (RecorderThread.isActiveOutput(entry.uri)) continue
             val stem = name.substring(0, name.lastIndexOf('.'))
             val metadata = filesByName["$stem$METADATA_SUFFIX"].takeIf { counts[stem] == 1 }
             val transcript = filesByName["$stem$TRANSCRIPT_SUFFIX"].takeIf { counts[stem] == 1 }
+            val callInfo = metadata?.let {
+                resolveCallInfo(it.uri, it.size, it.lastModified)
+            }
             val recording = LibraryRecording(
                 uri = entry.uri,
                 name = name,
@@ -548,6 +627,8 @@ internal class RecordingsRepository(context: Context) {
                 size = entry.size,
                 metadataUri = metadata?.uri,
                 transcriptUri = transcript?.uri,
+                relativePath = relativePath,
+                callInfo = callInfo,
             )
             recordings.putIfAbsent(recording.uri.toString(), recording)
         }
@@ -557,6 +638,75 @@ internal class RecordingsRepository(context: Context) {
         .filter { audioMimeTypeForName(it) != null }
         .groupingBy { it.substringBeforeLast('.') }
         .eachCount()
+
+    private fun isSafeRelativePathSegment(segment: String): Boolean {
+        if (segment.isEmpty() || segment == "." || segment == "..") return false
+        for (ch in segment) {
+            if (ch == '/' || ch == '\\' || ch == '\u0000' || ch < ' ' || ch == '\u007f') {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun safeRelativePath(relativeDir: List<String>, name: String): String? {
+        if (!isSafeRelativePathSegment(name)) return null
+        if (relativeDir.any { !isSafeRelativePathSegment(it) }) return null
+        return (relativeDir + name).joinToString("/")
+    }
+
+    private fun replaceRelativePathBasename(relativePath: String, newName: String): String {
+        val parent = relativePath.substringBeforeLast('/', "")
+        return if (parent.isEmpty()) newName else "$parent/$newName"
+    }
+
+    private fun resolveCallInfo(
+        metadataUri: Uri,
+        size: Long,
+        lastModified: Long,
+    ): RecordingCallInfo? {
+        val key = metadataUri.toString()
+        val revision = MetadataRevision(size, lastModified)
+        val hasRevision = size > 0L || lastModified > 0L
+        val cached = if (hasRevision) callInfoCache[key] else null
+        if (cached != null && cached.revision == revision) {
+            return cached.callInfo
+        }
+
+        val callInfo = readBoundedMetadata(metadataUri)?.let(::parseRecordingCallInfo)
+        if (hasRevision) {
+            if (callInfoCache.size >= MAX_CALL_INFO_CACHE_ENTRIES &&
+                !callInfoCache.containsKey(key)
+            ) {
+                callInfoCache.clear()
+            }
+            callInfoCache[key] = CachedCallInfo(revision, callInfo)
+        }
+        return callInfo
+    }
+
+    private fun readBoundedMetadata(uri: Uri): String? {
+        return try {
+            val input = contentResolver.openInputStream(uri) ?: return null
+            input.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(4096)
+                var total = 0
+                while (true) {
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    if (total + count > MAX_METADATA_BYTES) return null
+                    out.write(buffer, 0, count)
+                    total += count
+                }
+                out.toByteArray().toString(Charsets.UTF_8)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun queryContentChildren(treeUri: Uri, parentDocId: String): List<ContentEntry>? {
         val childrenUri = try {
@@ -762,6 +912,7 @@ internal class RecordingsRepository(context: Context) {
             name = targetAudioName,
             metadataUri = newMetadata?.let(Uri::fromFile),
             transcriptUri = newTranscript?.let(Uri::fromFile),
+            relativePath = replaceRelativePathBasename(recording.relativePath, targetAudioName),
         )
     }
 
@@ -880,6 +1031,7 @@ internal class RecordingsRepository(context: Context) {
             name = renamedAudio.name,
             metadataUri = renamedMetadata?.uri,
             transcriptUri = renamedTranscript?.uri,
+            relativePath = replaceRelativePathBasename(recording.relativePath, renamedAudio.name),
         )
     }
 
@@ -1133,6 +1285,8 @@ internal class RecordingsRepository(context: Context) {
         private const val MAX_TRAVERSED_DIRECTORIES = 10_000
         private const val MAX_NAME_BYTES = 255
         private const val MAX_TEXT_CHARS = 1_000_000
+        private const val MAX_METADATA_BYTES = 256 * 1024
+        private const val MAX_CALL_INFO_CACHE_ENTRIES = 4096
 
         /**
          * Supported BCR audio extensions mapped to their canonical container MIME type.
