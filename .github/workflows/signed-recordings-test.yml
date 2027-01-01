@@ -1,0 +1,92 @@
+name: Signed recordings phone test
+
+on:
+  push:
+    branches:
+      - ci/signed-recordings-test-20270101
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'KagurazakaIris/BCR'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Android NDK and CMake
+        run: |
+          sdkmanager="$(command -v sdkmanager || true)"
+          if [[ -z "$sdkmanager" ]]; then
+            sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" --install "ndk;28.2.13676358" "cmake;3.31.6"
+
+      - name: Build and verify signed test APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSPHRASE: ${{ secrets.RELEASE_KEYSTORE_PASSPHRASE }}
+          RELEASE_KEY_PASSPHRASE: ${{ secrets.RELEASE_KEY_PASSPHRASE }}
+          RELEASE_KEY_ALIAS: bcr-release
+        run: |
+          set -euo pipefail
+          umask 077
+          export RELEASE_KEYSTORE="$(mktemp "${RUNNER_TEMP}/bcr-test-XXXXXX.p12")"
+          trap 'rm -f "$RELEASE_KEYSTORE"' EXIT
+          test -n "$RELEASE_KEYSTORE_BASE64"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RELEASE_KEYSTORE"
+          unset RELEASE_KEYSTORE_BASE64
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+
+          apk=app/build/outputs/apk/release/app-release.apk
+          certificate="$("${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --print-certs "$apk" |
+            sed -n 's/^.*certificate SHA-256 digest: //p' | sort -u)"
+          test "$certificate" = "$(cat signing/release-certificate.sha256)"
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: bcr-signed-recordings-test
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  deliver:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          name: bcr-signed-recordings-test
+          path: ${{ runner.temp }}/signed-recordings-test
+
+      - name: Deliver encrypted APK to temporary Git branch
+        run: |
+          set -euo pipefail
+          openssl cms -encrypt -binary -stream -outform DER -aes-256-gcm \
+            -in "${RUNNER_TEMP}/signed-recordings-test/app-release.apk" \
+            -out bcr-signed-recordings-test.cms .github/keys/recordings-test-recipient.pem
+          git switch --orphan recordings-test-delivery
+          git add -- bcr-signed-recordings-test.cms
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Deliver encrypted BCR recordings phone test'
+          git push origin HEAD:refs/heads/ci/signed-recordings-result-20270101
